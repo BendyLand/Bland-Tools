@@ -1,55 +1,99 @@
 # bland-tools (`blandtools`)
 
-Unified parent repository and self-contained multi-tool orchestrator bundling:
+`bland-tools` consolidates all of my custom command-line tools under a single umbrella repository—and compiles them into one portable, space-optimized executable (`blandtools`)—so everything lives in one place and is easy to find, clone, and install on any machine.
 
-- **`blcap`** — Automatic video captioning & SRT subtitle tool (C++20)
-- **`blconv`** — Universal media, document, PDF, image, and data converter (Rust + C)
-- **`bldiff`** — Side-by-side & visual terminal diff tool (Go)
-- **`blfmt`** — AST-driven C, C++, and text formatter (Rust + Tree-sitter)
-- **`blmake`** — Dependency-free C/C++ build tool & multi-backend generator (C + embedded Lua, tracked in `blmake-pro/`)
+## Why This Exists
+
+Over time, building separate standalone utilities (`blfmt`, `bldiff`, `blmake`, `blconv`, `blcap`) across different languages (C, C++, Rust, Go) makes them harder to discover, keep track of, and set up on a new environment.
+
+`bland-tools` solves both sides of that problem:
+1. **One place to find everything**: Every tool is linked here as a tracked Git submodule, so browsing or cloning `bland-tools` gives you the entire suite at once—while still letting each individual project evolve independently in its own repository.
+2. **One binary to carry around**: Instead of installing and managing five separate executables per platform, `blandtools` packs compressed builds of every sub-tool inside itself and dispatches commands straight to the right tool (or acts as a transparent passthrough to whichever default tool you `use` most right now).
+
+### Included Tools
+
+| Tool | Language | Description |
+| :--- | :--- | :--- |
+| **`blcap`** | C++20 | Automatic video captioning & SRT subtitle generator powered by FFmpeg and Whisper |
+| **`blconv`** | Rust + C | Universal format converter for images (including HEIC/WebP), audio, video, PDFs, Markdown, and data (`json`/`yaml`/`toml`/`xml`/`csv`) |
+| **`bldiff`** | Go | Clean terminal side-by-side & visual marker diff viewer |
+| **`blfmt`** | Rust + Tree-sitter | AST-driven C, C++, and plain-text formatter |
+| **`blmake`** | C + embedded Lua | Zero-dependency C/C++ build system and multi-backend project generator (`CMake`, `Make`, `Ninja`, `VS`, `Xcode`, `compdb`) |
 
 ---
 
-## 1. Repository & Submodule Maintenance
+## Orchestrator Usage
 
-Each child project is registered as a Git submodule tracking its upstream `main` branch, so you can work inside any individual tool directory directly with standard `git` commands **or** manage all tools at once from the parent repo via `./scripts/repos.sh`:
+Once built, `blandtools` contains all five tools inside a single executable (~3.7 MB):
 
 ```bash
-# Check branch, commit, working-tree cleanliness, and upstream delta across all repos
+# Run any included tool directly
+blandtools blfmt file.c
+blandtools bldiff old.c new.c
+blandtools blmake build
+blandtools blconv input.png output.webp
+blandtools blcap --check
+
+# Pin a default tool so blandtools acts as a direct passthrough
+blandtools use blfmt
+blandtools file.c              # Executes: blfmt file.c
+blandtools -w src/main.c       # Executes: blfmt -w src/main.c
+
+# Check or clear the active default tool
+blandtools use
+blandtools use --clear         # Aliases: none, reset, unuse
+
+# Optional: create direct symlinks (blcap, blconv, bldiff, blfmt, blmake -> blandtools)
+blandtools --bland-links ~/.local/bin
+
+# Inspect embedded tool sizes, compression savings, and cache status
+blandtools --bland-list
+```
+
+---
+
+## Repository & Submodule Maintenance
+
+Each child directory remains a normal Git repository attached to its `main` branch, so you can work inside any individual tool on its own (`cd blfmt && git commit && git push`) **or** update everything at once from the parent repo with `./scripts/repos.sh`:
+
+```bash
+# View branch, commit, cleanliness, and upstream delta across parent + all tools
 ./scripts/repos.sh status
 
-# Update a single tool from its remote
+# Pull latest changes for one specific tool—or all tools at once
 ./scripts/repos.sh pull blfmt
-
-# Update ALL child tools at once (stays attached to 'main', no detached HEADs)
 ./scripts/repos.sh pull
 
-# Pull updates and stage/commit updated submodule pointers in the parent repo
+# Pull updates and stage/commit the updated submodule pointers in bland-tools
 ./scripts/repos.sh sync --commit
 
-# Push local commits made inside one (or all) child repositories
+# Push local commits from one (or all) child repositories
 ./scripts/repos.sh push blfmt
 
-# After cloning bland-tools fresh on another machine
+# Initialize all child repos after a fresh clone of bland-tools
 ./scripts/repos.sh init
 ```
 
-*(Equivalent `Makefile` shortcuts: `make status`, `make pull`, `make sync`, `make init-repos`.)*
+*(Makefile shortcuts: `make status`, `make pull`, `make sync`, `make init-repos`.)*
 
 ---
 
-## 2. Building & Cross-Platform Configuration
+## Building & Cross-Platform Setup
 
-Building rebuilds each child binary with size optimizations (`-Os`/`opt-level=z`, LTO, linker section GC, `-ldflags="-s -w"`, symbol stripping), compresses each executable using architecture-specific **BCJ branch filtering + LZMA2-9e** (with a zero-dependency pure-C **BCJ + DEFLATE-9** fallback via vendored `zlib`), and packs them into a single `blandtools` binary:
+Building compiles each child project in release mode with size optimizations (`-Os`/`opt-level=z`, LTO, dead-section GC, `-ldflags="-s -w"`, symbol stripping), compresses each binary using executable-aware **BCJ branch filtering + LZMA2-9e** (falling back automatically to pure-C **BCJ + DEFLATE-9** via vendored `zlib` when `liblzma` is unavailable), and bundles them into `blandtools`:
 
 ```bash
-# Native host build (Linux, macOS, FreeBSD, or MSYS2)
+# Build everything for the current host (Linux, macOS, FreeBSD, or MSYS2)
 make                      # or: ./scripts/build.sh
 
-# Repack orchestrator only (after editing main.c / tools/pack.c)
+# Fast repack after modifying main.c or tools/pack.c without rebuilding child tools
 make orchestrator
 
-# Target/cross-platform build
+# Install blandtools (and optional per-tool symlinks) into ~/.local/bin
+make install
+make install-links
+
+# Target / cross-platform builds
 ./scripts/build.sh --platform linux-x86_64
 ./scripts/build.sh --platform linux-arm64 --skip-unavailable
 ./scripts/build.sh --platform macos-arm64
@@ -62,46 +106,13 @@ On native Windows (PowerShell with MSVC or MinGW):
 .\scripts\build.ps1 -Arch x86_64
 ```
 
-Cross-platform CMake (`CMakeLists.txt`) and a multi-OS GitHub Actions build matrix (`.github/workflows/release.yml` covering `linux-x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, and `windows-x86_64`) are also included.
+Cross-platform CMake ([CMakeLists.txt](CMakeLists.txt)), `blmake` ([blmake.lua](blmake.lua)), and a multi-OS GitHub Actions build matrix ([.github/workflows/release.yml](.github/workflows/release.yml) covering Linux, macOS, and Windows) are also configured.
 
 ---
 
-## 3. Orchestrator Usage
+## How Space Optimization & Loading Work
 
-```bash
-# Direct dispatch to any embedded sub-binary
-blandtools blfmt file.c
-blandtools bldiff old.c new.c
-blandtools blmake build
-blandtools blconv input.png output.webp
-blandtools blcap --check
-
-# Configure a persistent default tool for passthrough
-blandtools use blfmt
-blandtools file.c              # Executes: blfmt file.c
-blandtools use                 # Prints active default tool
-blandtools use --clear         # Resets default tool (aliases: none, reset, unuse)
-
-# Inspect embedded bundle sizes, compression ratios, and cache status
-blandtools --bland-list
-
-# Manage the lazy content-addressed binary cache
-blandtools --bland-cache status
-blandtools --bland-cache warm
-blandtools --bland-cache clean
-
-# Optional: create direct symlinks (blcap, blconv, bldiff, blfmt, blmake -> blandtools)
-blandtools --bland-links ~/.local/bin
-
-# Optional (Linux): execute purely from anonymous RAM via memfd_create + fexecve (0 disk writes)
-BLANDTOOLS_EXEC=memfd blandtools blfmt file.c
-```
-
----
-
-## 4. Space Optimization & Intelligent Loading
-
-1. **Build-Time Shrinking**: Each subtool is built with dead-code elimination, LTO, and stripped debug/symbol tables before packaging.
-2. **Executable-Aware Compression**: `tools/pack.c` detects the target binary format (ELF, Mach-O, PE) to apply x86 (`E8`/`E9`) or ARM64 (`BL`) PC-relative address filtering ahead of LZMA2-9e / DEFLATE-9 compression, verifying CRC-32 and 64-bit FNV-1a hashes on round-trip.
-3. **Seek-Only Indexed Trailer**: `blandtools` reads only the 32-byte footer and ~360-byte table of contents at startup—unused embedded tools are never decompressed or mapped into memory.
-4. **Lazy Content-Addressed Cache + `memfd` Fallback**: On first invocation of a tool, only that tool's stream is decompressed and atomically persisted under `~/.cache/blandtools/<tool>-<hash>` (automatically pruning older hashes on upgrade), making subsequent invocations instant `execv` calls (<0.2 ms) with OS-shared text pages. On read-only Linux environments (or with `BLANDTOOLS_EXEC=memfd`), `blandtools` executes directly from memory via `memfd_create` + `fexecve`.
+Rather than embedding raw uncompressed binaries into a huge C array, `blandtools` keeps both disk and memory overhead minimal:
+1. **Executable BCJ + LZMA2/DEFLATE Compression**: `tools/pack.c` inspects ELF, Mach-O, and PE headers to apply x86 (`E8`/`E9`) or ARM64 (`BL`) relative-call filtering before compression, cutting the combined binary footprint by ~77% (and >85% compared to unstripped builds) with CRC-32 and 64-bit FNV-1a integrity verification.
+2. **Seek-Only Indexed Trailer**: At startup, `blandtools` reads only a 32-byte footer and ~360-byte table of contents from the end of its own executable—unused sub-tools are never read or mapped into memory.
+3. **Lazy Content-Addressed Cache & Zero-Disk `memfd` Mode**: Tools are unpacked on demand to `~/.cache/blandtools/<tool>-<hash>` only when first invoked (automatically pruning older hashes after upgrades), so subsequent runs execute directly via `execv` in under a millisecond. On read-only Linux filesystems—or whenever `BLANDTOOLS_EXEC=memfd` is set—`blandtools` decompresses straight into an anonymous kernel `memfd` and executes purely from RAM without writing to disk.

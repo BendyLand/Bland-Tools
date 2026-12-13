@@ -1,0 +1,129 @@
+# scripts/build.ps1 - Native Windows build script for blandtools (MSVC or MinGW).
+# Rebuilds blcap, blconv, bldiff, blfmt, and blmake, then packs blandtools.exe.
+
+param(
+    [string]$Arch = "x86_64",
+    [string[]]$Tools = @("blcap", "blconv", "bldiff", "blfmt", "blmake"),
+    [string]$Codec = "auto",
+    [switch]$OrchestratorOnly,
+    [switch]$SkipUnavailable
+)
+
+$ErrorActionPreference = "Stop"
+$RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Set-Location $RootDir
+
+$TargetPlatform = "windows-$Arch"
+$BuildDir = Join-Path $RootDir "build\$TargetPlatform"
+$StageDir = Join-Path $BuildDir "stage"
+$DistDir  = Join-Path $RootDir "dist\$TargetPlatform"
+New-Item -ItemType Directory -Force -Path $BuildDir, $StageDir, $DistDir | Out-Null
+
+$ZlibDir = Join-Path $RootDir "blmake-pro\contrib\zlib"
+$ZlibDec = @("adler32.c","crc32.c","inffast.c","inflate.c","inftrees.c","uncompr.c","zutil.c") |
+    ForEach-Object { Join-Path $ZlibDir $_ }
+$ZlibEnc = $ZlibDec + (@("compress.c","deflate.c","trees.c") | ForEach-Object { Join-Path $ZlibDir $_ })
+
+$UseMsvc = [bool](Get-Command cl.exe -ErrorAction SilentlyContinue)
+
+function Build-Subtool([string]$Name) {
+    $Out = Join-Path $StageDir "$Name.exe"
+    switch ($Name) {
+        "blcap" {
+            Write-Host "==> Building blcap..."
+            if ($UseMsvc) {
+                & cl.exe /nologo /std:c++20 /O1 /EHsc `
+                    "blcap\src\main.cpp" "blcap\src\os.cpp" "blcap\src\utils.cpp" `
+                    "/Fe:$Out"
+            } else {
+                & g++ -std=c++20 -Os -s blcap/src/main.cpp blcap/src/os.cpp blcap/src/utils.cpp -o $Out
+            }
+        }
+        "bldiff" {
+            Write-Host "==> Building bldiff..."
+            Push-Location "bldiff"
+            try {
+                $env:CGO_ENABLED = "0"
+                $env:GOOS = "windows"
+                $env:GOARCH = if ($Arch -eq "arm64") { "arm64" } else { "amd64" }
+                & go build -trimpath -ldflags="-s -w" -o $Out .
+            } finally { Pop-Location }
+        }
+        "blfmt" {
+            Write-Host "==> Building blfmt..."
+            Push-Location "blfmt"
+            try {
+                $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = "z"
+                $env:CARGO_PROFILE_RELEASE_LTO = "true"
+                $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
+                $env:CARGO_PROFILE_RELEASE_STRIP = "symbols"
+                & cargo build --release
+                Copy-Item "target\release\blfmt.exe" $Out -Force
+            } finally { Pop-Location }
+        }
+        "blconv" {
+            Write-Host "==> Building blconv..."
+            Push-Location "blconv"
+            try {
+                $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = "z"
+                $env:CARGO_PROFILE_RELEASE_LTO = "true"
+                $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
+                $env:CARGO_PROFILE_RELEASE_STRIP = "symbols"
+                & cargo build --release
+                Copy-Item "target\release\blconv.exe" $Out -Force
+            } finally { Pop-Location }
+        }
+        "blmake" {
+            Write-Host "==> Building blmake (from blmake-pro)..."
+            Push-Location "blmake-pro"
+            try {
+                if ($UseMsvc) {
+                    & cmd.exe /c "Bootstrap.bat"
+                } else {
+                    & mingw32-make -f Bootstrap.mak mingw PLATFORM=x64 CONFIG=release
+                }
+                Copy-Item "bin\release\blmake.exe" $Out -Force
+            } finally { Pop-Location }
+        }
+    }
+}
+
+$PackSpecs = @()
+foreach ($t in $Tools) {
+    $Canon = if ($t -eq "blmake-pro") { "blmake" } else { $t }
+    $Staged = Join-Path $StageDir "$Canon.exe"
+    if (-not $OrchestratorOnly) {
+        try {
+            Build-Subtool $Canon
+        } catch {
+            if ($SkipUnavailable) {
+                Write-Warning "Skipping '$Canon': $_"
+                continue
+            }
+            throw
+        }
+    }
+    if (-not (Test-Path $Staged)) {
+        throw "Staged binary missing: $Staged"
+    }
+    $PackSpecs += "$Canon=$Staged"
+}
+
+$PackerExe = Join-Path $BuildDir "host-packer.exe"
+$StubExe   = Join-Path $BuildDir "blandtools-stub.exe"
+$FinalExe  = Join-Path $DistDir  "blandtools.exe"
+
+Write-Host "==> Building packer & orchestrator stub..."
+if ($UseMsvc) {
+    & cl.exe /nologo /O2 /I"$ZlibDir" "tools\pack.c" @ZlibEnc "/Fe:$PackerExe"
+    & cl.exe /nologo /O1 /I"$ZlibDir" "main.c" @ZlibDec "/Fe:$StubExe"
+} else {
+    & gcc -O2 -I"$ZlibDir" tools/pack.c @ZlibEnc -o $PackerExe
+    & gcc -Os -s -I"$ZlibDir" main.c @ZlibDec -o $StubExe
+}
+
+Write-Host "==> Packing subtools into $FinalExe..."
+& $PackerExe --codec $Codec --arch $Arch --stub $StubExe --out $FinalExe @PackSpecs
+
+Copy-Item $FinalExe (Join-Path $RootDir "blandtools.exe") -Force
+Write-Host "==> Ready: $(Join-Path $RootDir 'blandtools.exe')"

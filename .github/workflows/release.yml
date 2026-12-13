@@ -1,0 +1,88 @@
+name: Cross-Platform Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-latest
+            artifact: blandtools-linux-x86_64
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            artifact: blandtools-linux-arm64
+          - platform: macos-arm64
+            os: macos-14
+            artifact: blandtools-macos-arm64
+          - platform: macos-x86_64
+            os: macos-13
+            artifact: blandtools-macos-x86_64
+          - platform: windows-x86_64
+            os: windows-latest
+            artifact: blandtools-windows-x86_64.exe
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout bland-tools with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install native libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config uuid-dev liblzma-dev \
+            libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
+            libcairo2-dev libpango1.0-dev libglib2.0-dev libwebp-dev
+
+      - name: Install native libraries (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install pkg-config xz ffmpeg cairo pango glib webp
+
+      - name: Install native libraries (Windows MSYS2)
+        if: runner.os == 'Windows'
+        run: |
+          pacman -S --noconfirm --needed \
+            mingw-w64-x86_64-pkgconf mingw-w64-x86_64-xz \
+            mingw-w64-x86_64-ffmpeg mingw-w64-x86_64-cairo \
+            mingw-w64-x86_64-pango mingw-w64-x86_64-glib2 mingw-w64-x86_64-libwebp
+
+      - name: Build & pack blandtools (Unix/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          ./scripts/build.sh --platform "${{ matrix.platform }}"
+          ./blandtools --bland-list
+
+      - name: Build & pack blandtools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          ./scripts/build.ps1 -Arch x86_64
+          ./blandtools.exe --bland-list
+
+      - name: Upload bundled binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.platform }}/blandtools*

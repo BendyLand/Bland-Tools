@@ -1,0 +1,20 @@
+[submodule "blcap"]
+	path = blcap
+	url = git@github.com:BendyLand/blcap.git
+	branch = main
+[submodule "blconv"]
+	path = blconv
+	url = git@github.com:BendyLand/blconv.git
+	branch = main
+[submodule "bldiff"]
+	path = bldiff
+	url = git@github.com:BendyLand/bldiff.git
+	branch = main
+[submodule "blfmt"]
+	path = blfmt
+	url = git@github.com:BendyLand/blfmt.git
+	branch = main
+[submodule "blmake-pro"]
+	path = blmake-pro
+	url = git@github.com:BendyLand/blmake.git
+	branch = main

@@ -1,0 +1,12 @@
+# Local backup folder ignored per project setup
+/blmake/
+
+# Orchestrator build outputs & staging
+/blandtools
+/blandtools.exe
+/build/
+/dist/
+/*.o
+/*.obj
+/*.exe
+/*.pak

@@ -2,6 +2,7 @@
 /blmake/
 
 # Orchestrator build outputs & staging
+/.blmake/
 /blandtools
 /blandtools.exe
 /build/

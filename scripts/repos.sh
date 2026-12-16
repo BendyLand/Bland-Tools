@@ -138,11 +138,13 @@ cmd_init() {
 
 cmd_pull() {
     local pull_mode="--ff-only"
+    local autostash=0
     local -a args=()
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --rebase) pull_mode="--rebase"; shift ;;
             --ff-only) pull_mode="--ff-only"; shift ;;
+            --autostash) autostash=1; shift ;;
             *) args+=("$1"); shift ;;
         esac
     done
@@ -150,7 +152,7 @@ cmd_pull() {
     local -a targets
     mapfile -t targets < <(collect_targets "${args[@]}")
 
-    local sub br cur_br
+    local sub br cur_br remote_sha
     for sub in "${targets[@]}"; do
         br="$(tracked_branch "$sub")"
         echo "==> Updating $(tool_display_name "$sub") [branch: $br]..."
@@ -161,7 +163,17 @@ cmd_pull() {
         if [ "$cur_br" != "$br" ]; then
             git -C "$ROOT_DIR/$sub" checkout "$br"
         fi
-        git -C "$ROOT_DIR/$sub" pull "$pull_mode" origin "$br"
+        git -C "$ROOT_DIR/$sub" fetch origin "$br"
+        remote_sha="$(git -C "$ROOT_DIR/$sub" rev-parse --verify "origin/$br" 2>/dev/null || true)"
+        if [ -n "$remote_sha" ] && git -C "$ROOT_DIR/$sub" merge-base --is-ancestor "$remote_sha" HEAD 2>/dev/null; then
+            echo "    Already up to date with origin/$br."
+            continue
+        fi
+        if [ "$autostash" -eq 1 ]; then
+            git -C "$ROOT_DIR/$sub" pull --rebase --autostash origin "$br"
+        else
+            git -C "$ROOT_DIR/$sub" pull "$pull_mode" origin "$br"
+        fi
     done
 }
 

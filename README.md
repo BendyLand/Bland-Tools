@@ -94,10 +94,16 @@ make install
 make install-links
 
 # Target / cross-platform builds
+./scripts/setup-cross.sh                          # Install local cross-compilers & macOS SDK once
 ./scripts/build.sh --platform linux-x86_64
-./scripts/build.sh --platform linux-arm64 --skip-unavailable
+./scripts/build.sh --platform linux-arm64
+./scripts/build.sh --platform macos-x86_64
 ./scripts/build.sh --platform macos-arm64
-./scripts/build.sh --platform windows-x86_64 --skip-unavailable
+./scripts/build.sh --platform windows-x86_64
+./scripts/build.sh --platform windows-arm64
+
+# Pull latest submodules, build all 6 targets, and package GitHub Release .tar.gz archives
+make release                                      # or: ./scripts/build-release.sh
 ```
 
 On native Windows (PowerShell with MSVC or MinGW):

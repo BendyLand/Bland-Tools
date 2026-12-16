@@ -4,13 +4,33 @@
 # Rebuilds each child project (blcap, blconv, bldiff, blfmt, blmake-pro -> blmake)
 # for the target platform with size-optimization & symbol stripping, builds the
 # host packer and target orchestrator stub, and packs all subtools into a single
-# self-contained executable.
+# self-contained executable (plus optional .tar.gz release archive).
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
-[ -d "$HOME/.cargo/bin" ] && export PATH="$HOME/.cargo/bin:$PATH"
+
+TOOLCHAIN_ROOT="${BLANDTOOLS_TOOLCHAIN_DIR:-$HOME/.local/lib/blandtools-toolchains}"
+for tc_path in \
+    "$TOOLCHAIN_ROOT/zig" \
+    "$TOOLCHAIN_ROOT/llvm-mingw/bin" \
+    "$HOME/.local/bin" \
+    "${CARGO_HOME:-$HOME/.cargo}/bin" \
+    "$HOME/.local/share/bolt/bin"; do
+    if [ -d "$tc_path" ]; then
+        export PATH="$tc_path:$PATH"
+    fi
+done
+
+mkdir -p "$ROOT_DIR/build/tmp" "$ROOT_DIR/build/.zig-cache"
+export TMPDIR="$ROOT_DIR/build/tmp"
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$ROOT_DIR/build/.zig-cache}"
+unset ZIG_LOCAL_CACHE_DIR
+if [ ! -w "${XDG_CACHE_HOME:-$HOME/.cache}" ]; then
+    mkdir -p "$ROOT_DIR/build/.xdg-cache"
+    export XDG_CACHE_HOME="$ROOT_DIR/build/.xdg-cache"
+fi
 
 detect_host_os() {
     case "$(uname -s)" in
@@ -40,6 +60,8 @@ CODEC="${CODEC:-auto}"
 EMBED_MODE="${EMBED_MODE:-auto}" # auto | trailer | section
 SKIP_SUBTOOLS=0
 SKIP_MISSING=0
+PRUNE_CARGO=0
+PACKAGE_TGZ_DIR=""
 
 print_usage() {
     cat <<EOF
@@ -57,6 +79,8 @@ Options:
   --embed-section          Compile payload into C section instead of trailer
   --orchestrator-only      Repack already-staged subtools without rebuilding them
   --skip-unavailable       Skip subtools missing cross-compile system libs
+  --package-tgz <dir>      Package output binary into <dir>/blandtools-<platform>.tar.gz
+  --prune-cargo            Clean per-target Cargo intermediates after staging
   -h, --help               Show this help message
 EOF
 }
@@ -69,6 +93,8 @@ while [ "$#" -gt 0 ]; do
         --embed-section)     EMBED_MODE="section"; shift ;;
         --orchestrator-only) SKIP_SUBTOOLS=1; shift ;;
         --skip-unavailable)  SKIP_MISSING=1; shift ;;
+        --package-tgz)       PACKAGE_TGZ_DIR="${2:?missing directory}"; shift 2 ;;
+        --prune-cargo)       PRUNE_CARGO=1; shift ;;
         -h|--help)           print_usage; exit 0 ;;
         *)
             echo "error: unknown option '$1'" >&2
@@ -96,77 +122,281 @@ if [ "$TARGET_PLATFORM" != "$HOST_PLATFORM" ]; then
     IS_CROSS=1
 fi
 
-# Resolve toolchain variables per target platform
+HOST_CC="${HOST_CC:-$(command -v gcc || command -v clang || command -v cc)}"
+HOST_CXX="${HOST_CXX:-$(command -v g++ || command -v clang++ || command -v c++)}"
+
+BUILD_DIR="$ROOT_DIR/build/$TARGET_PLATFORM"
+STAGE_DIR="$BUILD_DIR/stage"
+WRAP_DIR="$BUILD_DIR/wrappers"
+SHIM_INC="$BUILD_DIR/shims/include"
+SHIM_LIB="$BUILD_DIR/shims/lib"
+DIST_DIR="$ROOT_DIR/dist/$TARGET_PLATFORM"
+mkdir -p "$BUILD_DIR" "$STAGE_DIR" "$WRAP_DIR" "$SHIM_INC" "$SHIM_LIB" "$DIST_DIR"
+
+# Locate macOS SDK when targeting macOS
+MACOS_SDK="${SDKROOT:-${BLANDTOOLS_MACOS_SDK:-$TOOLCHAIN_ROOT/MacOSX.sdk}}"
+if [ "$TARGET_OS" = "macos" ] && [ "$HOST_OS" = "macos" ] && [ ! -d "$MACOS_SDK" ]; then
+    MACOS_SDK="$(xcrun --show-sdk-path 2>/dev/null || true)"
+fi
+
+# Resolve toolchain variables per target platform.
+# When cross-compiling, clear generic host CC/CXX/AR/STRIP env vars so child
+# build systems (make, cc-rs) never inherit a host-only compiler like CC=clang.
+if [ "$IS_CROSS" -eq 1 ]; then
+    unset CC CXX AR RANLIB STRIP
+    TARGET_CC="${CROSS_CC:-}"
+    TARGET_CXX="${CROSS_CXX:-}"
+    TARGET_AR="${CROSS_AR:-ar}"
+    TARGET_RANLIB="${CROSS_RANLIB:-ranlib}"
+    TARGET_STRIP="${CROSS_STRIP:-}"
+else
+    TARGET_CC="${CC:-}"
+    TARGET_CXX="${CXX:-}"
+    TARGET_AR="${AR:-ar}"
+    TARGET_RANLIB="${RANLIB:-ranlib}"
+    TARGET_STRIP="${STRIP:-strip}"
+fi
+
 EXE_EXT=""
 GOOS_VAL="$TARGET_OS"
 GOARCH_VAL="amd64"
 RUST_TARGET=""
-TARGET_CC="${CC:-}"
-TARGET_CXX="${CXX:-}"
-TARGET_STRIP="${STRIP:-strip}"
+USE_ZIGBUILD=0
+ZIGBUILD_TARGET=""
 DEAD_STRIP_LDFLAGS=""
+EXTRA_LDFLAGS=""
+CAN_POST_STRIP=1
 
 if [ "$TARGET_ARCH" = "arm64" ]; then
     GOARCH_VAL="arm64"
 fi
 
+write_wrapper() {
+    local path="$1"
+    shift
+    {
+        printf '#!/usr/bin/env bash\n'
+        printf 'exec'
+        for tok in "$@"; do
+            printf ' %q' "$tok"
+        done
+        printf ' "$@"\n'
+    } > "$path"
+    chmod +x "$path"
+}
+
+ensure_linux_uuid_shim() {
+    mkdir -p "$SHIM_INC/uuid"
+    cat > "$SHIM_INC/uuid/uuid.h" <<'EOF'
+#ifndef BLAND_UUID_SHIM_H
+#define BLAND_UUID_SHIM_H
+typedef unsigned char uuid_t[16];
+void uuid_generate(uuid_t out);
+#endif
+EOF
+    cat > "$BUILD_DIR/shims/uuid_shim.c" <<'EOF'
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+#include "uuid/uuid.h"
+
+void uuid_generate(uuid_t out) {
+    FILE *fp = fopen("/dev/urandom", "rb");
+    if (fp) {
+        size_t n = fread(out, 1, 16, fp);
+        fclose(fp);
+        if (n == 16) {
+            out[6] = (unsigned char)((out[6] & 0x0Fu) | 0x40u);
+            out[8] = (unsigned char)((out[8] & 0x3Fu) | 0x80u);
+            return;
+        }
+    }
+    uint64_t s = (uint64_t)time(NULL) ^ (uintptr_t)out;
+    for (int i = 0; i < 16; i++) {
+        s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+        out[i] = (unsigned char)(s >> 56);
+    }
+    out[6] = (unsigned char)((out[6] & 0x0Fu) | 0x40u);
+    out[8] = (unsigned char)((out[8] & 0x3Fu) | 0x80u);
+}
+EOF
+    "$1" -Os -I"$SHIM_INC" -c "$BUILD_DIR/shims/uuid_shim.c" -o "$BUILD_DIR/shims/uuid_shim.o"
+    "$2" rcs "$SHIM_LIB/libuuid.a" "$BUILD_DIR/shims/uuid_shim.o"
+}
+
 case "$TARGET_PLATFORM" in
     linux-x86_64)
         GOOS_VAL="linux"
         RUST_TARGET="x86_64-unknown-linux-gnu"
-        TARGET_CC="${TARGET_CC:-gcc}"
-        TARGET_CXX="${TARGET_CXX:-g++}"
-        DEAD_STRIP_LDFLAGS="-Wl,--gc-sections"
-        ;;
-    linux-arm64)
-        GOOS_VAL="linux"
-        RUST_TARGET="aarch64-unknown-linux-gnu"
-        if [ "$IS_CROSS" -eq 1 ]; then
-            TARGET_CC="${TARGET_CC:-aarch64-linux-gnu-gcc}"
-            TARGET_CXX="${TARGET_CXX:-aarch64-linux-gnu-g++}"
-            TARGET_STRIP="${STRIP:-aarch64-linux-gnu-strip}"
+        if [ "$IS_CROSS" -eq 0 ]; then
+            TARGET_CC="${TARGET_CC:-$HOST_CC}"
+            TARGET_CXX="${TARGET_CXX:-$HOST_CXX}"
         else
-            TARGET_CC="${TARGET_CC:-gcc}"
-            TARGET_CXX="${TARGET_CXX:-g++}"
+            write_wrapper "$WRAP_DIR/raw-cc" zig cc -target x86_64-linux-gnu.2.28
+            write_wrapper "$WRAP_DIR/target-ar" zig ar
+            write_wrapper "$WRAP_DIR/target-ranlib" zig ranlib
+            ensure_linux_uuid_shim "$WRAP_DIR/raw-cc" "$WRAP_DIR/target-ar"
+            write_wrapper "$WRAP_DIR/target-cc" zig cc -target x86_64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
+            write_wrapper "$WRAP_DIR/target-cxx" zig c++ -target x86_64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
+            TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
+            TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
+            TARGET_AR="$WRAP_DIR/target-ar"
+            TARGET_RANLIB="$WRAP_DIR/target-ranlib"
+            TARGET_STRIP="$(command -v llvm-strip || echo strip)"
+            USE_ZIGBUILD=1
+            ZIGBUILD_TARGET="x86_64-unknown-linux-gnu.2.28"
         fi
         DEAD_STRIP_LDFLAGS="-Wl,--gc-sections"
         ;;
-    macos-x86_64)
+
+    linux-arm64)
+        GOOS_VAL="linux"
+        RUST_TARGET="aarch64-unknown-linux-gnu"
+        if [ "$IS_CROSS" -eq 0 ]; then
+            TARGET_CC="${TARGET_CC:-$HOST_CC}"
+            TARGET_CXX="${TARGET_CXX:-$HOST_CXX}"
+        elif command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; then
+            TARGET_AR="$(command -v aarch64-linux-gnu-ar || echo ar)"
+            TARGET_RANLIB="$(command -v aarch64-linux-gnu-ranlib || echo ranlib)"
+            ensure_linux_uuid_shim aarch64-linux-gnu-gcc "$TARGET_AR"
+            write_wrapper "$WRAP_DIR/target-cc" aarch64-linux-gnu-gcc -I"$SHIM_INC" -L"$SHIM_LIB"
+            write_wrapper "$WRAP_DIR/target-cxx" aarch64-linux-gnu-g++ -I"$SHIM_INC" -L"$SHIM_LIB"
+            TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
+            TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
+            TARGET_STRIP="${STRIP:-aarch64-linux-gnu-strip}"
+        elif command -v zig >/dev/null 2>&1; then
+            write_wrapper "$WRAP_DIR/raw-cc" zig cc -target aarch64-linux-gnu.2.28
+            write_wrapper "$WRAP_DIR/target-ar" zig ar
+            write_wrapper "$WRAP_DIR/target-ranlib" zig ranlib
+            ensure_linux_uuid_shim "$WRAP_DIR/raw-cc" "$WRAP_DIR/target-ar"
+            write_wrapper "$WRAP_DIR/target-cc" zig cc -target aarch64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
+            write_wrapper "$WRAP_DIR/target-cxx" zig c++ -target aarch64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
+            TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
+            TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
+            TARGET_AR="$WRAP_DIR/target-ar"
+            TARGET_RANLIB="$WRAP_DIR/target-ranlib"
+            TARGET_STRIP="${STRIP:-$(command -v llvm-strip || echo "")}"
+            [ -z "$TARGET_STRIP" ] && CAN_POST_STRIP=0
+            USE_ZIGBUILD=1
+            ZIGBUILD_TARGET="aarch64-unknown-linux-gnu.2.28"
+        else
+            echo "error: missing linux-arm64 cross-compiler; run ./scripts/setup-cross.sh" >&2
+            exit 1
+        fi
+        DEAD_STRIP_LDFLAGS="-Wl,--gc-sections"
+        ;;
+
+    macos-x86_64|macos-arm64)
         GOOS_VAL="darwin"
+        local_zig_arch="x86_64"
         RUST_TARGET="x86_64-apple-darwin"
-        TARGET_CC="${TARGET_CC:-clang -arch x86_64}"
-        TARGET_CXX="${TARGET_CXX:-clang++ -arch x86_64}"
-        DEAD_STRIP_LDFLAGS="-Wl,-dead_strip"
+        if [ "$TARGET_ARCH" = "arm64" ]; then
+            local_zig_arch="aarch64"
+            RUST_TARGET="aarch64-apple-darwin"
+        fi
+
+        if [ "$HOST_OS" = "macos" ]; then
+            mac_flag="x86_64"
+            [ "$TARGET_ARCH" = "arm64" ] && mac_flag="arm64"
+            write_wrapper "$WRAP_DIR/target-cc" clang -arch "$mac_flag"
+            write_wrapper "$WRAP_DIR/target-cxx" clang++ -arch "$mac_flag"
+            TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
+            TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
+            DEAD_STRIP_LDFLAGS="-Wl,-dead_strip"
+        else
+            if [ ! -d "$MACOS_SDK/System/Library/Frameworks" ]; then
+                echo "error: MacOSX.sdk not found at '$MACOS_SDK'; run ./scripts/setup-cross.sh" >&2
+                exit 1
+            fi
+            if ! command -v zig >/dev/null 2>&1; then
+                echo "error: zig not found for macOS cross-compilation; run ./scripts/setup-cross.sh" >&2
+                exit 1
+            fi
+            cat > "$WRAP_DIR/target-cc" <<EOF
+#!/usr/bin/env bash
+exec zig cc -target "${local_zig_arch}-macos.12.0" \\
+    --sysroot "$MACOS_SDK" \\
+    -F"$MACOS_SDK/System/Library/Frameworks" \\
+    -L"$MACOS_SDK/usr/lib" \\
+    -Wno-nullability-completeness \\
+    -Wno-expansion-to-defined \\
+    "\$@" \\
+    -isystem "$MACOS_SDK/usr/include"
+EOF
+            chmod +x "$WRAP_DIR/target-cc"
+            write_wrapper "$WRAP_DIR/target-cxx" \
+                zig c++ -target "${local_zig_arch}-macos.12.0"
+            write_wrapper "$WRAP_DIR/target-ar" zig ar
+            write_wrapper "$WRAP_DIR/target-ranlib" zig ranlib
+
+            TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
+            TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
+            TARGET_AR="$WRAP_DIR/target-ar"
+            TARGET_RANLIB="$WRAP_DIR/target-ranlib"
+            # Strip at link time (-Wl,-S) so Zig's Mach-O LC_CODE_SIGNATURE stays valid on Apple Silicon
+            DEAD_STRIP_LDFLAGS="-Wl,-dead_strip -Wl,-S"
+            CAN_POST_STRIP=0
+            USE_ZIGBUILD=1
+            ZIGBUILD_TARGET="$RUST_TARGET"
+        fi
         ;;
-    macos-arm64)
-        GOOS_VAL="darwin"
-        RUST_TARGET="aarch64-apple-darwin"
-        TARGET_CC="${TARGET_CC:-clang -arch arm64}"
-        TARGET_CXX="${TARGET_CXX:-clang++ -arch arm64}"
-        DEAD_STRIP_LDFLAGS="-Wl,-dead_strip"
-        ;;
+
     windows-x86_64)
         GOOS_VAL="windows"
         EXE_EXT=".exe"
+        printf '#include <windows.h>\n' > "$SHIM_INC/Windows.h"
         if [ "$HOST_OS" = "windows" ]; then
             RUST_TARGET="x86_64-pc-windows-gnu"
             TARGET_CC="${TARGET_CC:-gcc}"
             TARGET_CXX="${TARGET_CXX:-g++}"
-        else
+        elif command -v x86_64-w64-mingw32-clang >/dev/null 2>&1; then
+            RUST_TARGET="x86_64-pc-windows-gnullvm"
+            write_wrapper "$WRAP_DIR/target-cc" x86_64-w64-mingw32-clang -I"$SHIM_INC"
+            write_wrapper "$WRAP_DIR/target-cxx" x86_64-w64-mingw32-clang++ -I"$SHIM_INC"
+            TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
+            TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
+            TARGET_AR="$(command -v x86_64-w64-mingw32-ar || command -v llvm-ar || echo ar)"
+            TARGET_RANLIB="$(command -v x86_64-w64-mingw32-ranlib || command -v llvm-ranlib || echo ranlib)"
+            TARGET_STRIP="${STRIP:-$(command -v x86_64-w64-mingw32-strip || command -v llvm-strip || echo strip)}"
+            EXTRA_LDFLAGS="-static"
+        elif command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
             RUST_TARGET="x86_64-pc-windows-gnu"
-            TARGET_CC="${TARGET_CC:-x86_64-w64-mingw32-gcc}"
-            TARGET_CXX="${TARGET_CXX:-x86_64-w64-mingw32-g++}"
+            write_wrapper "$WRAP_DIR/target-cc" x86_64-w64-mingw32-gcc -I"$SHIM_INC"
+            write_wrapper "$WRAP_DIR/target-cxx" x86_64-w64-mingw32-g++ -I"$SHIM_INC"
+            TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
+            TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
+            TARGET_AR="$(command -v x86_64-w64-mingw32-ar || echo ar)"
+            TARGET_RANLIB="$(command -v x86_64-w64-mingw32-ranlib || echo ranlib)"
             TARGET_STRIP="${STRIP:-x86_64-w64-mingw32-strip}"
+            EXTRA_LDFLAGS="-static"
+        else
+            echo "error: missing windows-x86_64 cross-compiler; run ./scripts/setup-cross.sh" >&2
+            exit 1
         fi
         DEAD_STRIP_LDFLAGS="-Wl,--gc-sections"
         ;;
+
     windows-arm64)
         GOOS_VAL="windows"
         EXE_EXT=".exe"
         RUST_TARGET="aarch64-pc-windows-gnullvm"
-        TARGET_CC="${TARGET_CC:-aarch64-w64-mingw32-clang}"
-        TARGET_CXX="${TARGET_CXX:-aarch64-w64-mingw32-clang++}"
+        printf '#include <windows.h>\n' > "$SHIM_INC/Windows.h"
+        if command -v aarch64-w64-mingw32-clang >/dev/null 2>&1; then
+            write_wrapper "$WRAP_DIR/target-cc" aarch64-w64-mingw32-clang -I"$SHIM_INC"
+            write_wrapper "$WRAP_DIR/target-cxx" aarch64-w64-mingw32-clang++ -I"$SHIM_INC"
+            TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
+            TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
+            TARGET_AR="$(command -v aarch64-w64-mingw32-ar || command -v llvm-ar || echo ar)"
+            TARGET_RANLIB="$(command -v aarch64-w64-mingw32-ranlib || command -v llvm-ranlib || echo ranlib)"
+            TARGET_STRIP="${STRIP:-$(command -v aarch64-w64-mingw32-strip || command -v llvm-strip || echo strip)}"
+            EXTRA_LDFLAGS="-static"
+        else
+            echo "error: missing windows-arm64 cross-compiler (aarch64-w64-mingw32-clang); run ./scripts/setup-cross.sh" >&2
+            exit 1
+        fi
+        DEAD_STRIP_LDFLAGS="-Wl,--gc-sections"
         ;;
+
     freebsd-x86_64)
         GOOS_VAL="freebsd"
         RUST_TARGET="x86_64-unknown-freebsd"
@@ -174,13 +404,14 @@ case "$TARGET_PLATFORM" in
         TARGET_CXX="${TARGET_CXX:-clang++}"
         DEAD_STRIP_LDFLAGS="-Wl,--gc-sections"
         ;;
+
     *)
         echo "error: unsupported target platform '$TARGET_PLATFORM'" >&2
         exit 1
         ;;
 esac
 
-# On cross-compiled macOS ARM64 without codesign, embed into Mach-O section
+# On cross-compiled macOS without Apple codesign, embed into Mach-O section so ad-hoc signature covers payload
 if [ "$EMBED_MODE" = "auto" ]; then
     if [ "$TARGET_OS" = "macos" ] && ! command -v codesign >/dev/null 2>&1; then
         EMBED_MODE="section"
@@ -188,12 +419,6 @@ if [ "$EMBED_MODE" = "auto" ]; then
         EMBED_MODE="trailer"
     fi
 fi
-
-HOST_CC="${HOST_CC:-$(command -v gcc || command -v clang || command -v cc)}"
-BUILD_DIR="$ROOT_DIR/build/$TARGET_PLATFORM"
-STAGE_DIR="$BUILD_DIR/stage"
-DIST_DIR="$ROOT_DIR/dist/$TARGET_PLATFORM"
-mkdir -p "$BUILD_DIR" "$STAGE_DIR" "$DIST_DIR"
 
 ZLIB_DIR="$ROOT_DIR/blmake-pro/contrib/zlib"
 ZLIB_DEC_SRCS=(
@@ -226,10 +451,9 @@ if [ "$IS_CROSS" -eq 0 ] && [ -n "$HOST_LZMA_CFLAGS" ]; then
     TARGET_LZMA_CFLAGS="$HOST_LZMA_CFLAGS"
     TARGET_LZMA_LIBS="$HOST_LZMA_LIBS"
 elif [ "$CODEC" = "xz" ]; then
-    echo "warning: cross target may lack liblzma; falling back to deflate codec" >&2
+    echo "warning: cross target lacks target liblzma; falling back to deflate codec" >&2
     CODEC="deflate"
 else
-    # When cross-compiling without target liblzma, ensure packer emits pure-C deflate
     if [ "$IS_CROSS" -eq 1 ]; then
         CODEC="deflate"
     fi
@@ -237,7 +461,10 @@ fi
 
 strip_binary() {
     local bin="$1"
-    if command -v "${TARGET_STRIP%% *}" >/dev/null 2>&1; then
+    if [ "$CAN_POST_STRIP" -eq 0 ]; then
+        return 0
+    fi
+    if [ -n "$TARGET_STRIP" ] && command -v "${TARGET_STRIP%% *}" >/dev/null 2>&1; then
         if [ "$TARGET_OS" = "macos" ]; then
             $TARGET_STRIP -x "$bin" 2>/dev/null || true
         else
@@ -254,26 +481,77 @@ echo "==> Payload mode    : $EMBED_MODE (codec: $CODEC)"
 # 1. Build & strip each selected child tool for TARGET_PLATFORM
 # -------------------------------------------------------------------------
 
+verify_target_binary() {
+    local bin="$1"
+    if [ ! -s "$bin" ]; then
+        echo "error: expected non-empty binary at '$bin'" >&2
+        return 1
+    fi
+    if ! command -v file >/dev/null 2>&1; then
+        return 0
+    fi
+    local desc
+    desc="$(file -b "$bin")"
+    case "$TARGET_PLATFORM" in
+        linux-x86_64)
+            [[ "$desc" == *"ELF 64-bit"* && "$desc" == *"x86-64"* ]] || {
+                echo "error: '$bin' is not an ELF x86_64 binary (got: $desc)" >&2; return 1;
+            }
+            ;;
+        linux-arm64)
+            [[ "$desc" == *"ELF 64-bit"* && "$desc" == *"aarch64"* ]] || {
+                echo "error: '$bin' is not an ELF arm64 binary (got: $desc)" >&2; return 1;
+            }
+            ;;
+        macos-x86_64)
+            [[ "$desc" == *"Mach-O 64-bit"* && "$desc" == *"x86_64"* ]] || {
+                echo "error: '$bin' is not a Mach-O x86_64 binary (got: $desc)" >&2; return 1;
+            }
+            ;;
+        macos-arm64)
+            [[ "$desc" == *"Mach-O 64-bit"* && "$desc" == *"arm64"* ]] || {
+                echo "error: '$bin' is not a Mach-O arm64 binary (got: $desc)" >&2; return 1;
+            }
+            ;;
+        windows-x86_64)
+            [[ "$desc" == *"PE32+ executable"* && "$desc" == *"x86-64"* ]] || {
+                echo "error: '$bin' is not a Windows PE32+ x86_64 binary (got: $desc)" >&2; return 1;
+            }
+            ;;
+        windows-arm64)
+            [[ "$desc" == *"PE32+ executable"* && ( "$desc" == *"Aarch64"* || "$desc" == *"ARM64"* ) ]] || {
+                echo "error: '$bin' is not a Windows PE32+ arm64 binary (got: $desc)" >&2; return 1;
+            }
+            ;;
+    esac
+    return 0
+}
+
 build_blcap() {
     echo "==> [1/5] Building blcap ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/blcap${EXE_EXT}"
-    $TARGET_CXX -std=c++20 -Os -ffunction-sections -fdata-sections \
+    "$TARGET_CXX" -std=c++20 -Os -ffunction-sections -fdata-sections \
         -DBLCAP_SOURCE_DIR="\"$ROOT_DIR/blcap\"" \
         "$ROOT_DIR/blcap/src/main.cpp" \
         "$ROOT_DIR/blcap/src/os.cpp" \
         "$ROOT_DIR/blcap/src/utils.cpp" \
-        $DEAD_STRIP_LDFLAGS -o "$out"
+        $DEAD_STRIP_LDFLAGS $EXTRA_LDFLAGS -o "$out" || return $?
     strip_binary "$out"
+    verify_target_binary "$out" || return $?
 }
 
 build_bldiff() {
     echo "==> [2/5] Building bldiff ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/bldiff${EXE_EXT}"
+    local sub_rc=0
     (
+        set -e
         cd "$ROOT_DIR/bldiff"
         CGO_ENABLED=0 GOOS="$GOOS_VAL" GOARCH="$GOARCH_VAL" \
-            go build -trimpath -ldflags="-s -w" -o "$out" .
-    )
+            go build -trimpath -ldflags="-s -w" -o "$out" . || exit $?
+    ) || sub_rc=$?
+    [ "$sub_rc" -eq 0 ] || return "$sub_rc"
+    verify_target_binary "$out" || return $?
 }
 
 build_rust_tool() {
@@ -282,59 +560,172 @@ build_rust_tool() {
     local step_label="$3"
     echo "==> [$step_label] Building $bin_name ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/${bin_name}${EXE_EXT}"
-    local -a cargo_args=(build --release)
     local bin_src="$ROOT_DIR/$dir_name/target/release/${bin_name}${EXE_EXT}"
 
     if [ "$IS_CROSS" -eq 1 ]; then
-        cargo_args+=(--target "$RUST_TARGET")
         bin_src="$ROOT_DIR/$dir_name/target/$RUST_TARGET/release/${bin_name}${EXE_EXT}"
     fi
 
+    local sub_rc=0
     (
+        set -e
         cd "$ROOT_DIR/$dir_name"
-        CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
-        CARGO_PROFILE_RELEASE_LTO=true \
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-        CARGO_PROFILE_RELEASE_STRIP=symbols \
-        PKG_CONFIG_ALLOW_CROSS=1 \
-            cargo "${cargo_args[@]}"
-    )
-    cp "$bin_src" "$out"
+        export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+        export CARGO_PROFILE_RELEASE_LTO=true
+        export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+        export CARGO_PROFILE_RELEASE_STRIP=symbols
+
+        if [ "$IS_CROSS" -eq 0 ]; then
+            cargo build --release || exit $?
+        elif [ "$USE_ZIGBUILD" -eq 1 ]; then
+            local real_zig
+            real_zig="$(command -v zig)"
+            mkdir -p "$WRAP_DIR/zigbin" "$ROOT_DIR/build/.zigbuild-cache"
+            cat > "$WRAP_DIR/zigbin/zig" <<EOF
+#!/usr/bin/env bash
+args=()
+for a in "\$@"; do
+    case "\$a" in
+        -Wl,--fix-cortex-a53-843419|--fix-cortex-a53-843419) continue ;;
+        -Wl,*--fix-cortex-a53-843419*)
+            cleaned="\${a//,--fix-cortex-a53-843419/}"
+            cleaned="\${cleaned//--fix-cortex-a53-843419,/}"
+            [ "\$cleaned" = "-Wl," ] && continue
+            args+=("\$cleaned")
+            ;;
+        *) args+=("\$a") ;;
+    esac
+done
+exec "$real_zig" "\${args[@]}"
+EOF
+            chmod +x "$WRAP_DIR/zigbin/zig"
+            export PATH="$WRAP_DIR/zigbin:$PATH"
+            export ZIG_COMMAND="$WRAP_DIR/zigbin/zig"
+            export CARGO_ZIGBUILD_CACHE_DIR="$ROOT_DIR/build/.zigbuild-cache"
+            if [ "$TARGET_OS" = "macos" ]; then
+                export SDKROOT="$MACOS_SDK"
+            fi
+            cargo zigbuild --release --target "$ZIGBUILD_TARGET" || exit $?
+            rm -f .intentionally-empty-file.o ./*detect_compiler_family.o 2>/dev/null || true
+        else
+            local triple_under="${RUST_TARGET//-/_}"
+            local triple_upper="${triple_under^^}"
+            export "CARGO_TARGET_${triple_upper}_LINKER=$TARGET_CC"
+            export "CC_${triple_under}=$TARGET_CC"
+            export "CXX_${triple_under}=$TARGET_CXX"
+            export "AR_${triple_under}=$TARGET_AR"
+            cargo build --release --target "$RUST_TARGET" || exit $?
+        fi
+    ) || sub_rc=$?
+    [ "$sub_rc" -eq 0 ] || return "$sub_rc"
+
+    cp "$bin_src" "$out" || return $?
     strip_binary "$out"
+    verify_target_binary "$out" || return $?
+
+    if [ "$PRUNE_CARGO" -eq 1 ] && [ "$IS_CROSS" -eq 1 ]; then
+        rm -rf "$ROOT_DIR/$dir_name/target/$RUST_TARGET/release/deps" \
+               "$ROOT_DIR/$dir_name/target/$RUST_TARGET/release/build" \
+               "$ROOT_DIR/$dir_name/target/$RUST_TARGET/release/.fingerprint"
+    fi
+}
+
+ensure_host_blmake() {
+    local host_blmake="$ROOT_DIR/build/host-blmake"
+    if [ ! -x "$host_blmake" ]; then
+        echo "==> Bootstrapping host blmake generator..."
+        local sub_rc=0
+        (
+            set -e
+            cd "$ROOT_DIR/blmake-pro"
+            CC="$HOST_CC" make all
+        ) || sub_rc=$?
+        [ "$sub_rc" -eq 0 ] || return "$sub_rc"
+        cp "$ROOT_DIR/blmake-pro/bin/release/blmake" "$host_blmake" || return $?
+        chmod +x "$host_blmake"
+    fi
 }
 
 build_blmake() {
     echo "==> [5/5] Building blmake from blmake-pro ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/blmake${EXE_EXT}"
-    (
-        cd "$ROOT_DIR/blmake-pro"
-        if [ "$IS_CROSS" -eq 0 ]; then
-            make all
-            cp "bin/release/blmake${EXE_EXT}" "$out"
-        else
-            case "$TARGET_OS" in
-                windows)
-                    CC="$TARGET_CC" make -f Bootstrap.mak mingw PLATFORM=x64 CONFIG=release
-                    cp "bin/release/blmake.exe" "$out"
-                    ;;
-                macos)
-                    local pm_arch="x64"
-                    [ "$TARGET_ARCH" = "arm64" ] && pm_arch="ARM64"
-                    CC="$TARGET_CC" make -f Bootstrap.mak osx PLATFORM="$pm_arch" CONFIG=release
-                    cp "bin/release/blmake" "$out"
-                    ;;
-                linux)
-                    CC="$TARGET_CC" make -f Bootstrap.mak linux CONFIG=release
-                    cp "bin/release/blmake" "$out"
-                    ;;
-                freebsd)
-                    CC="$TARGET_CC" make -f Bootstrap.mak bsd CONFIG=release
-                    cp "bin/release/blmake" "$out"
-                    ;;
-            esac
-        fi
-    )
+    local host_blmake="$ROOT_DIR/build/host-blmake"
+    local sub_rc=0
+
+    if [ "$IS_CROSS" -eq 0 ]; then
+        (
+            cd "$ROOT_DIR/blmake-pro"
+            CC="$HOST_CC" make all || exit $?
+            cp "bin/release/blmake${EXE_EXT}" "$out" || exit $?
+            cp "bin/release/blmake${EXE_EXT}" "$host_blmake" 2>/dev/null || true
+        ) || sub_rc=$?
+        [ "$sub_rc" -eq 0 ] || return "$sub_rc"
+    else
+        ensure_host_blmake || return $?
+        local pm_os="linux"
+        local pm_arch="x86_64"
+        local pm_cc="gcc"
+        local make_cfg="release"
+
+        case "$TARGET_PLATFORM" in
+            linux-x86_64)
+                pm_os="linux"; pm_arch="x86_64"; pm_cc="gcc"; make_cfg="release"
+                ;;
+            linux-arm64)
+                pm_os="linux"; pm_arch="AARCH64"; pm_cc="gcc"; make_cfg="release"
+                ;;
+            macos-x86_64)
+                pm_os="macosx"; pm_arch="x86_64"; pm_cc="clang"; make_cfg="release"
+                ;;
+            macos-arm64)
+                pm_os="macosx"; pm_arch="AARCH64"; pm_cc="clang"; make_cfg="release"
+                ;;
+            windows-x86_64)
+                pm_os="windows"; pm_arch="x64"; pm_cc="gcc"; make_cfg="release_x64"
+                ;;
+            windows-arm64)
+                pm_os="windows"; pm_arch="ARM64"; pm_cc="clang"; make_cfg="release_arm64"
+                ;;
+            freebsd-x86_64)
+                pm_os="bsd"; pm_arch="x86_64"; pm_cc="clang"; make_cfg="release"
+                ;;
+        esac
+
+        local gmake_dir="$BUILD_DIR/blmake-gmake"
+        rm -rf "$gmake_dir"
+        mkdir -p "$gmake_dir"
+
+        # Provide no-op shim for Premake's Windows postbuild `copy /B /Y blmake.exe cmake-bns.exe`
+        printf '#!/usr/bin/env bash\nexit 0\n' > "$WRAP_DIR/copy"
+        chmod +x "$WRAP_DIR/copy"
+
+        (
+            cd "$ROOT_DIR/blmake-pro"
+            export PATH="$WRAP_DIR:$PATH"
+            rm -f "bin/release/blmake${EXE_EXT}"
+            "$host_blmake" --file=cmake-bns.lua --scripts=. embed || exit $?
+            "$host_blmake" --file=cmake-bns.lua --scripts=. \
+                --os="$pm_os" --arch="$pm_arch" --cc="$pm_cc" \
+                --no-luasocket --to="$gmake_dir" gmake || exit $?
+
+            local jobs
+            jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+            make -C "$gmake_dir" -j"$jobs" \
+                cmake-bns \
+                config="$make_cfg" \
+                CC="$TARGET_CC" CXX="$TARGET_CXX" AR="$TARGET_AR" || exit $?
+
+            cp "bin/release/blmake${EXE_EXT}" "$out" || exit $?
+
+            # Restore native host blmake binary in blmake-pro/bin/release so host symlinks stay runnable
+            if [ "$HOST_OS" != "windows" ] && [ -x "$host_blmake" ]; then
+                cp "$host_blmake" "bin/release/blmake"
+            fi
+        ) || sub_rc=$?
+        [ "$sub_rc" -eq 0 ] || return "$sub_rc"
+    fi
     strip_binary "$out"
+    verify_target_binary "$out" || return $?
 }
 
 declare -a PACK_SPECS=()
@@ -406,18 +797,18 @@ if [ "$EMBED_MODE" = "section" ]; then
     echo "==> Generating section-embedded payload C source..."
     "$PACKER_BIN" --codec "$CODEC" --arch "$TARGET_ARCH" --c-out "$EMBED_C" "${PACK_SPECS[@]}"
     echo "==> Compiling self-contained orchestrator ($FINAL_OUT)..."
-    $TARGET_CC -Os -Wall -Wextra -ffunction-sections -fdata-sections \
+    "$TARGET_CC" -Os -Wall -Wextra -ffunction-sections -fdata-sections \
         -DBLAND_EMBEDDED_PAK=1 -I"$ZLIB_DIR" $TARGET_LZMA_CFLAGS \
         "$ROOT_DIR/main.c" "$EMBED_C" "${ZLIB_DEC_SRCS[@]}" \
-        $DEAD_STRIP_LDFLAGS $TARGET_LZMA_LIBS -o "$FINAL_OUT"
+        $DEAD_STRIP_LDFLAGS $EXTRA_LDFLAGS $TARGET_LZMA_LIBS -o "$FINAL_OUT"
     strip_binary "$FINAL_OUT"
 else
     STUB_BIN="$BUILD_DIR/blandtools-stub${EXE_EXT}"
     echo "==> Compiling orchestrator stub ($TARGET_PLATFORM)..."
-    $TARGET_CC -Os -Wall -Wextra -ffunction-sections -fdata-sections \
+    "$TARGET_CC" -Os -Wall -Wextra -ffunction-sections -fdata-sections \
         -I"$ZLIB_DIR" $TARGET_LZMA_CFLAGS \
         "$ROOT_DIR/main.c" "${ZLIB_DEC_SRCS[@]}" \
-        $DEAD_STRIP_LDFLAGS $TARGET_LZMA_LIBS -o "$STUB_BIN"
+        $DEAD_STRIP_LDFLAGS $EXTRA_LDFLAGS $TARGET_LZMA_LIBS -o "$STUB_BIN"
     strip_binary "$STUB_BIN"
 
     echo "==> Packing compressed subtools into $FINAL_OUT..."
@@ -429,6 +820,9 @@ else
     fi
 fi
 
+chmod +x "$FINAL_OUT" 2>/dev/null || true
+verify_target_binary "$FINAL_OUT"
+
 # Copy host build to root ./blandtools for immediate local usage
 if [ "$IS_CROSS" -eq 0 ]; then
     cp "$FINAL_OUT" "$ROOT_DIR/blandtools${EXE_EXT}"
@@ -436,4 +830,17 @@ if [ "$IS_CROSS" -eq 0 ]; then
     echo "==> Ready: $ROOT_DIR/blandtools${EXE_EXT} ($(du -h "$ROOT_DIR/blandtools${EXE_EXT}" | awk '{print $1}'))"
 else
     echo "==> Ready: $FINAL_OUT ($(du -h "$FINAL_OUT" | awk '{print $1}'))"
+fi
+
+# Optional .tar.gz packaging for GitHub Releases
+if [ -n "$PACKAGE_TGZ_DIR" ]; then
+    mkdir -p "$PACKAGE_TGZ_DIR"
+    ARCHIVE_PATH="$(cd "$PACKAGE_TGZ_DIR" && pwd)/blandtools-${TARGET_PLATFORM}.tar.gz"
+    BIN_BASENAME="blandtools${EXE_EXT}"
+    if tar --version 2>/dev/null | grep -qi "gnu"; then
+        tar --owner=0 --group=0 --numeric-owner -cf - -C "$DIST_DIR" "$BIN_BASENAME" | gzip -9 > "$ARCHIVE_PATH"
+    else
+        tar -cf - -C "$DIST_DIR" "$BIN_BASENAME" | gzip -9 > "$ARCHIVE_PATH"
+    fi
+    echo "==> Packaged release archive: $ARCHIVE_PATH ($(du -h "$ARCHIVE_PATH" | awk '{print $1}'))"
 fi

@@ -12,7 +12,9 @@ endif
 
 .PHONY: all build orchestrator subtools clean install install-links uninstall \
         status pull update sync init-repos test \
-        cross-linux-x86_64 cross-linux-arm64 cross-macos-x86_64 cross-macos-arm64 cross-windows-x86_64
+        setup-cross release \
+        cross-linux-x86_64 cross-linux-arm64 cross-macos-x86_64 cross-macos-arm64 \
+        cross-windows-x86_64 cross-windows-arm64
 
 all: build
 
@@ -22,21 +24,30 @@ build:
 orchestrator:
 	./scripts/build.sh $(BUILD_FLAGS) --orchestrator-only
 
-# Cross-compilation targets (override TOOLS="blcap bldiff blfmt blmake" or --skip-unavailable if target sysroot lacks ffmpeg/cairo)
+# Cross-compilation & multi-platform GitHub Release packaging targets
+setup-cross:
+	./scripts/setup-cross.sh
+
+release:
+	./scripts/build-release.sh --tools "$(TOOLS)"
+
 cross-linux-x86_64:
-	./scripts/build.sh --platform linux-x86_64 --codec "$(CODEC)" --tools "$(TOOLS)" --skip-unavailable
+	./scripts/build.sh --platform linux-x86_64 --codec "$(CODEC)" --tools "$(TOOLS)" --package-tgz dist/releases
 
 cross-linux-arm64:
-	./scripts/build.sh --platform linux-arm64 --codec "$(CODEC)" --tools "$(TOOLS)" --skip-unavailable
+	./scripts/build.sh --platform linux-arm64 --codec "$(CODEC)" --tools "$(TOOLS)" --package-tgz dist/releases
 
 cross-macos-x86_64:
-	./scripts/build.sh --platform macos-x86_64 --codec "$(CODEC)" --tools "$(TOOLS)" --skip-unavailable
+	./scripts/build.sh --platform macos-x86_64 --codec "$(CODEC)" --tools "$(TOOLS)" --package-tgz dist/releases
 
 cross-macos-arm64:
-	./scripts/build.sh --platform macos-arm64 --codec "$(CODEC)" --tools "$(TOOLS)" --skip-unavailable
+	./scripts/build.sh --platform macos-arm64 --codec "$(CODEC)" --tools "$(TOOLS)" --package-tgz dist/releases
 
 cross-windows-x86_64:
-	./scripts/build.sh --platform windows-x86_64 --codec "$(CODEC)" --tools "$(TOOLS)" --skip-unavailable
+	./scripts/build.sh --platform windows-x86_64 --codec "$(CODEC)" --tools "$(TOOLS)" --package-tgz dist/releases
+
+cross-windows-arm64:
+	./scripts/build.sh --platform windows-arm64 --codec "$(CODEC)" --tools "$(TOOLS)" --package-tgz dist/releases
 
 install: build
 	install -d "$(DESTDIR)$(PREFIX)/bin"

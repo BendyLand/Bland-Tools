@@ -12,14 +12,14 @@ Build = {
         {
             name = "blandtools-stub",
             type = "exe",
-            files = {"main.c", "blmake-pro/contrib/zlib/adler32.c", "blmake-pro/contrib/zlib/crc32.c", "blmake-pro/contrib/zlib/inffast.c", "blmake-pro/contrib/zlib/inflate.c", "blmake-pro/contrib/zlib/inftrees.c", "blmake-pro/contrib/zlib/uncompr.c", "blmake-pro/contrib/zlib/zutil.c"},
-            include_dirs = {"blmake-pro/contrib/zlib", "."},
+            files = {"main.c", "blmake/contrib/zlib/adler32.c", "blmake/contrib/zlib/crc32.c", "blmake/contrib/zlib/inffast.c", "blmake/contrib/zlib/inflate.c", "blmake/contrib/zlib/inftrees.c", "blmake/contrib/zlib/uncompr.c", "blmake/contrib/zlib/zutil.c"},
+            include_dirs = {"blmake/contrib/zlib", "."},
         },
         {
             name = "bland-packer",
             type = "exe",
-            files = {"tools/pack.c", "blmake-pro/contrib/zlib/adler32.c", "blmake-pro/contrib/zlib/crc32.c", "blmake-pro/contrib/zlib/inffast.c", "blmake-pro/contrib/zlib/inflate.c", "blmake-pro/contrib/zlib/inftrees.c", "blmake-pro/contrib/zlib/uncompr.c", "blmake-pro/contrib/zlib/zutil.c", "blmake-pro/contrib/zlib/compress.c", "blmake-pro/contrib/zlib/deflate.c", "blmake-pro/contrib/zlib/trees.c"},
-            include_dirs = {"blmake-pro/contrib/zlib", "."},
+            files = {"tools/pack.c", "blmake/contrib/zlib/adler32.c", "blmake/contrib/zlib/crc32.c", "blmake/contrib/zlib/inffast.c", "blmake/contrib/zlib/inflate.c", "blmake/contrib/zlib/inftrees.c", "blmake/contrib/zlib/uncompr.c", "blmake/contrib/zlib/zutil.c", "blmake/contrib/zlib/compress.c", "blmake/contrib/zlib/deflate.c", "blmake/contrib/zlib/trees.c"},
+            include_dirs = {"blmake/contrib/zlib", "."},
         },
     },
 }

@@ -7,16 +7,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-ALL_SUBMODULES=(blcap blconv bldiff blfmt blmake-pro)
+ALL_SUBMODULES=(blcap blconv bldiff blfmt blmake)
 
 resolve_submodule() {
     local name="${1%/}"
     case "$name" in
-        blcap|blconv|bldiff|blfmt|blmake-pro)
+        blcap|blconv|bldiff|blfmt|blmake)
             printf '%s\n' "$name"
-            ;;
-        blmake)
-            printf 'blmake-pro\n'
             ;;
         *)
             echo "error: unknown tool repository '$1' (available: blcap, blconv, bldiff, blfmt, blmake)" >&2
@@ -26,10 +23,7 @@ resolve_submodule() {
 }
 
 tool_display_name() {
-    case "$1" in
-        blmake-pro) printf 'blmake (blmake-pro)' ;;
-        *)          printf '%s' "$1" ;;
-    esac
+    printf '%s' "$1"
 }
 
 tracked_branch() {
@@ -67,7 +61,7 @@ Commands:
   help                             Show this help message
 
 Tools:
-  blcap, blconv, bldiff, blfmt, blmake (alias for blmake-pro)
+  blcap, blconv, bldiff, blfmt, blmake
 
 Examples:
   ./scripts/repos.sh status

@@ -8,7 +8,7 @@ option(BLAND_ENABLE_LZMA "Use liblzma (XZ + BCJ) for higher binary compression w
 option(BLAND_BUILD_SUBTOOLS "Invoke platform build script to build & pack all child subtools" ON)
 set(BLAND_TOOLS "blcap blconv bldiff blfmt blmake" CACHE STRING "Space-separated subtools to embed")
 
-set(ZLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/blmake-pro/contrib/zlib")
+set(ZLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/blmake/contrib/zlib")
 set(ZLIB_DEC_SRCS
     "${ZLIB_DIR}/adler32.c"
     "${ZLIB_DIR}/crc32.c"

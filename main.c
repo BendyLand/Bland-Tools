@@ -306,7 +306,7 @@ static void bland_get_cache_dir(char out[BLAND_PATH_MAX])
 #endif
 }
 
-/* Normalize tool names (strip path/.exe, map blmake-pro -> blmake) */
+/* Normalize tool names (strip path/.exe, lowercase) */
 static void bland_normalize_tool_name(const char *raw, char out[BLAND_TOOL_NAME_MAX])
 {
     const char *base = raw;
@@ -338,10 +338,6 @@ static void bland_normalize_tool_name(const char *raw, char out[BLAND_TOOL_NAME_
         out[i] = (char)tolower((unsigned char)base[i]);
     }
     out[len] = '\0';
-
-    if (strcmp(out, "blmake-pro") == 0) {
-        strcpy(out, "blmake");
-    }
 }
 
 static int bland_is_self_name(const char *norm_name)

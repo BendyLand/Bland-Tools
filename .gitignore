@@ -1,5 +1,5 @@
 # Local backup folder ignored per project setup
-/blmake/
+/blmake-old/
 
 # Orchestrator build outputs & staging
 /.blmake/

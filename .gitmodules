@@ -14,7 +14,7 @@
 	path = blfmt
 	url = git@github.com:BendyLand/blfmt.git
 	branch = main
-[submodule "blmake-pro"]
-	path = blmake-pro
+[submodule "blmake"]
+	path = blmake
 	url = git@github.com:BendyLand/blmake.git
 	branch = main

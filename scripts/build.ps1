@@ -19,7 +19,7 @@ $StageDir = Join-Path $BuildDir "stage"
 $DistDir  = Join-Path $RootDir "dist\$TargetPlatform"
 New-Item -ItemType Directory -Force -Path $BuildDir, $StageDir, $DistDir | Out-Null
 
-$ZlibDir = Join-Path $RootDir "blmake-pro\contrib\zlib"
+$ZlibDir = Join-Path $RootDir "blmake\contrib\zlib"
 $ZlibDec = @("adler32.c","crc32.c","inffast.c","inflate.c","inftrees.c","uncompr.c","zutil.c") |
     ForEach-Object { Join-Path $ZlibDir $_ }
 $ZlibEnc = $ZlibDec + (@("compress.c","deflate.c","trees.c") | ForEach-Object { Join-Path $ZlibDir $_ })
@@ -74,8 +74,8 @@ function Build-Subtool([string]$Name) {
             } finally { Pop-Location }
         }
         "blmake" {
-            Write-Host "==> Building blmake (from blmake-pro)..."
-            Push-Location "blmake-pro"
+            Write-Host "==> Building blmake..."
+            Push-Location "blmake"
             try {
                 if ($UseMsvc) {
                     & cmd.exe /c "Bootstrap.bat"
@@ -90,14 +90,13 @@ function Build-Subtool([string]$Name) {
 
 $PackSpecs = @()
 foreach ($t in $Tools) {
-    $Canon = if ($t -eq "blmake-pro") { "blmake" } else { $t }
-    $Staged = Join-Path $StageDir "$Canon.exe"
+    $Staged = Join-Path $StageDir "$t.exe"
     if (-not $OrchestratorOnly) {
         try {
-            Build-Subtool $Canon
+            Build-Subtool $t
         } catch {
             if ($SkipUnavailable) {
-                Write-Warning "Skipping '$Canon': $_"
+                Write-Warning "Skipping '$t': $_"
                 continue
             }
             throw
@@ -106,7 +105,7 @@ foreach ($t in $Tools) {
     if (-not (Test-Path $Staged)) {
         throw "Staged binary missing: $Staged"
     }
-    $PackSpecs += "$Canon=$Staged"
+    $PackSpecs += "$t=$Staged"
 }
 
 $PackerExe = Join-Path $BuildDir "host-packer.exe"

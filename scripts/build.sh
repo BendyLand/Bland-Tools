@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/build.sh - Cross-platform space-optimized builder for blandtools and its child tools.
 #
-# Rebuilds each child project (blcap, blconv, bldiff, blfmt, blmake-pro -> blmake)
+# Rebuilds each child project (blcap, blconv, bldiff, blfmt, blmake)
 # for the target platform with size-optimization & symbol stripping, builds the
 # host packer and target orchestrator stub, and packs all subtools into a single
 # self-contained executable (plus optional .tar.gz release archive).
@@ -420,7 +420,7 @@ if [ "$EMBED_MODE" = "auto" ]; then
     fi
 fi
 
-ZLIB_DIR="$ROOT_DIR/blmake-pro/contrib/zlib"
+ZLIB_DIR="$ROOT_DIR/blmake/contrib/zlib"
 ZLIB_DEC_SRCS=(
     "$ZLIB_DIR/adler32.c"
     "$ZLIB_DIR/crc32.c"
@@ -637,24 +637,24 @@ ensure_host_blmake() {
         local sub_rc=0
         (
             set -e
-            cd "$ROOT_DIR/blmake-pro"
+            cd "$ROOT_DIR/blmake"
             CC="$HOST_CC" make all
         ) || sub_rc=$?
         [ "$sub_rc" -eq 0 ] || return "$sub_rc"
-        cp "$ROOT_DIR/blmake-pro/bin/release/blmake" "$host_blmake" || return $?
+        cp "$ROOT_DIR/blmake/bin/release/blmake" "$host_blmake" || return $?
         chmod +x "$host_blmake"
     fi
 }
 
 build_blmake() {
-    echo "==> [5/5] Building blmake from blmake-pro ($TARGET_PLATFORM)..."
+    echo "==> [5/5] Building blmake ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/blmake${EXE_EXT}"
     local host_blmake="$ROOT_DIR/build/host-blmake"
     local sub_rc=0
 
     if [ "$IS_CROSS" -eq 0 ]; then
         (
-            cd "$ROOT_DIR/blmake-pro"
+            cd "$ROOT_DIR/blmake"
             CC="$HOST_CC" make all || exit $?
             cp "bin/release/blmake${EXE_EXT}" "$out" || exit $?
             cp "bin/release/blmake${EXE_EXT}" "$host_blmake" 2>/dev/null || true
@@ -700,7 +700,7 @@ build_blmake() {
         chmod +x "$WRAP_DIR/copy"
 
         (
-            cd "$ROOT_DIR/blmake-pro"
+            cd "$ROOT_DIR/blmake"
             export PATH="$WRAP_DIR:$PATH"
             rm -f "bin/release/blmake${EXE_EXT}"
             "$host_blmake" --file=cmake-bns.lua --scripts=. embed || exit $?
@@ -717,7 +717,7 @@ build_blmake() {
 
             cp "bin/release/blmake${EXE_EXT}" "$out" || exit $?
 
-            # Restore native host blmake binary in blmake-pro/bin/release so host symlinks stay runnable
+            # Restore native host blmake binary in blmake/bin/release so host symlinks stay runnable
             if [ "$HOST_OS" != "windows" ] && [ -x "$host_blmake" ]; then
                 cp "$host_blmake" "bin/release/blmake"
             fi
@@ -738,10 +738,7 @@ if [ "$SKIP_SUBTOOLS" -eq 0 ]; then
             bldiff) build_bldiff ;;
             blfmt)  build_rust_tool "blfmt" "blfmt" "3/5" ;;
             blconv) build_rust_tool "blconv" "blconv" "4/5" ;;
-            blmake|blmake-pro)
-                tool="blmake"
-                build_blmake
-                ;;
+            blmake) build_blmake ;;
             *)
                 echo "error: unknown tool '$tool'" >&2
                 exit 1
@@ -761,7 +758,6 @@ if [ "$SKIP_SUBTOOLS" -eq 0 ]; then
     done
 else
     for tool in $SELECTED_TOOLS; do
-        [ "$tool" = "blmake-pro" ] && tool="blmake"
         if [ -f "${STAGE_DIR}/${tool}${EXE_EXT}" ]; then
             PACK_SPECS+=("${tool}=${STAGE_DIR}/${tool}${EXE_EXT}")
         else

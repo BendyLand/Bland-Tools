@@ -12,17 +12,23 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 TOOLCHAIN_ROOT="${BLANDTOOLS_TOOLCHAIN_DIR:-$HOME/.local/lib/blandtools-toolchains}"
+# Prepend in reverse priority order so $TOOLCHAIN_ROOT/{odin,zig,llvm-mingw} take highest precedence
 for tc_path in \
-    "$TOOLCHAIN_ROOT/odin" \
-    "$TOOLCHAIN_ROOT/zig" \
-    "$TOOLCHAIN_ROOT/llvm-mingw/bin" \
-    "$HOME/.local/bin" \
+    "$HOME/.local/share/bolt/bin" \
     "${CARGO_HOME:-$HOME/.cargo}/bin" \
-    "$HOME/.local/share/bolt/bin"; do
+    "$HOME/.local/bin" \
+    "$TOOLCHAIN_ROOT/llvm-mingw/bin" \
+    "$TOOLCHAIN_ROOT/zig" \
+    "$TOOLCHAIN_ROOT/odin"; do
     if [ -d "$tc_path" ]; then
         export PATH="$tc_path:$PATH"
     fi
 done
+
+ZIG_BIN="$(command -v zig || true)"
+if [ -x "$TOOLCHAIN_ROOT/zig/zig" ]; then
+    ZIG_BIN="$TOOLCHAIN_ROOT/zig/zig"
+fi
 
 mkdir -p "$ROOT_DIR/build/tmp" "$ROOT_DIR/build/.zig-cache"
 export TMPDIR="$ROOT_DIR/build/tmp"
@@ -233,12 +239,12 @@ case "$TARGET_PLATFORM" in
             TARGET_CC="${TARGET_CC:-$HOST_CC}"
             TARGET_CXX="${TARGET_CXX:-$HOST_CXX}"
         else
-            write_wrapper "$WRAP_DIR/raw-cc" zig cc -target x86_64-linux-gnu.2.28
-            write_wrapper "$WRAP_DIR/target-ar" zig ar
-            write_wrapper "$WRAP_DIR/target-ranlib" zig ranlib
+            write_wrapper "$WRAP_DIR/raw-cc" "$ZIG_BIN" cc -target x86_64-linux-gnu.2.28
+            write_wrapper "$WRAP_DIR/target-ar" "$ZIG_BIN" ar
+            write_wrapper "$WRAP_DIR/target-ranlib" "$ZIG_BIN" ranlib
             ensure_linux_uuid_shim "$WRAP_DIR/raw-cc" "$WRAP_DIR/target-ar"
-            write_wrapper "$WRAP_DIR/target-cc" zig cc -target x86_64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
-            write_wrapper "$WRAP_DIR/target-cxx" zig c++ -target x86_64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
+            write_wrapper "$WRAP_DIR/target-cc" "$ZIG_BIN" cc -target x86_64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
+            write_wrapper "$WRAP_DIR/target-cxx" "$ZIG_BIN" c++ -target x86_64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
             TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
             TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
             TARGET_AR="$WRAP_DIR/target-ar"
@@ -265,13 +271,13 @@ case "$TARGET_PLATFORM" in
             TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
             TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
             TARGET_STRIP="${STRIP:-aarch64-linux-gnu-strip}"
-        elif command -v zig >/dev/null 2>&1; then
-            write_wrapper "$WRAP_DIR/raw-cc" zig cc -target aarch64-linux-gnu.2.28
-            write_wrapper "$WRAP_DIR/target-ar" zig ar
-            write_wrapper "$WRAP_DIR/target-ranlib" zig ranlib
+        elif [ -n "$ZIG_BIN" ]; then
+            write_wrapper "$WRAP_DIR/raw-cc" "$ZIG_BIN" cc -target aarch64-linux-gnu.2.28
+            write_wrapper "$WRAP_DIR/target-ar" "$ZIG_BIN" ar
+            write_wrapper "$WRAP_DIR/target-ranlib" "$ZIG_BIN" ranlib
             ensure_linux_uuid_shim "$WRAP_DIR/raw-cc" "$WRAP_DIR/target-ar"
-            write_wrapper "$WRAP_DIR/target-cc" zig cc -target aarch64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
-            write_wrapper "$WRAP_DIR/target-cxx" zig c++ -target aarch64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
+            write_wrapper "$WRAP_DIR/target-cc" "$ZIG_BIN" cc -target aarch64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
+            write_wrapper "$WRAP_DIR/target-cxx" "$ZIG_BIN" c++ -target aarch64-linux-gnu.2.28 -I"$SHIM_INC" -L"$SHIM_LIB"
             TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
             TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
             TARGET_AR="$WRAP_DIR/target-ar"
@@ -309,14 +315,18 @@ case "$TARGET_PLATFORM" in
                 echo "error: MacOSX.sdk not found at '$MACOS_SDK'; run ./scripts/setup-cross.sh" >&2
                 exit 1
             fi
-            if ! command -v zig >/dev/null 2>&1; then
+            if [ -z "$ZIG_BIN" ]; then
                 echo "error: zig not found for macOS cross-compilation; run ./scripts/setup-cross.sh" >&2
                 exit 1
             fi
+            # Use -isysroot + -iframework + -isystem + -F + -L (instead of --sysroot + -F/-L)
+            # so both Zig 0.13.x and Zig 0.17+ resolve system headers & frameworks cleanly
+            # without double-prepending the SDK path onto -L/-F library directories.
             cat > "$WRAP_DIR/target-cc" <<EOF
 #!/usr/bin/env bash
-exec zig cc -target "${local_zig_arch}-macos.12.0" \\
-    --sysroot "$MACOS_SDK" \\
+exec "$ZIG_BIN" cc -target "${local_zig_arch}-macos.12.0" \\
+    -isysroot "$MACOS_SDK" \\
+    -iframework "$MACOS_SDK/System/Library/Frameworks" \\
     -F"$MACOS_SDK/System/Library/Frameworks" \\
     -L"$MACOS_SDK/usr/lib" \\
     -Wno-nullability-completeness \\
@@ -327,8 +337,9 @@ EOF
             chmod +x "$WRAP_DIR/target-cc"
             cat > "$WRAP_DIR/target-cxx" <<EOF
 #!/usr/bin/env bash
-exec zig c++ -target "${local_zig_arch}-macos.12.0" \\
-    --sysroot "$MACOS_SDK" \\
+exec "$ZIG_BIN" c++ -target "${local_zig_arch}-macos.12.0" \\
+    -isysroot "$MACOS_SDK" \\
+    -iframework "$MACOS_SDK/System/Library/Frameworks" \\
     -F"$MACOS_SDK/System/Library/Frameworks" \\
     -L"$MACOS_SDK/usr/lib" \\
     -Wno-nullability-completeness \\
@@ -337,8 +348,8 @@ exec zig c++ -target "${local_zig_arch}-macos.12.0" \\
     -isystem "$MACOS_SDK/usr/include"
 EOF
             chmod +x "$WRAP_DIR/target-cxx"
-            write_wrapper "$WRAP_DIR/target-ar" zig ar
-            write_wrapper "$WRAP_DIR/target-ranlib" zig ranlib
+            write_wrapper "$WRAP_DIR/target-ar" "$ZIG_BIN" ar
+            write_wrapper "$WRAP_DIR/target-ranlib" "$ZIG_BIN" ranlib
 
             TARGET_CC="${TARGET_CC:-$WRAP_DIR/target-cc}"
             TARGET_CXX="${TARGET_CXX:-$WRAP_DIR/target-cxx}"
@@ -715,8 +726,7 @@ build_rust_tool() {
         if [ "$IS_CROSS" -eq 0 ]; then
             cargo build --release || exit $?
         elif [ "$USE_ZIGBUILD" -eq 1 ]; then
-            local real_zig
-            real_zig="$(command -v zig)"
+            local real_zig="${ZIG_BIN:-$(command -v zig)}"
             mkdir -p "$WRAP_DIR/zigbin" "$ROOT_DIR/build/.zigbuild-cache"
             cat > "$WRAP_DIR/zigbin/zig" <<EOF
 #!/usr/bin/env bash
@@ -944,21 +954,19 @@ declare -a PACK_SPECS=()
 
 if [ "$SKIP_SUBTOOLS" -eq 0 ]; then
     for tool in $SELECTED_TOOLS; do
-        set +e
+        rc=0
         case "$tool" in
-            blcap)  build_blcap ;;
-            bldiff) build_bldiff ;;
-            blfmt)  build_rust_tool "blfmt" "blfmt" "3/6" ;;
-            blconv) build_rust_tool "blconv" "blconv" "4/6" ;;
-            blmake) build_blmake ;;
-            blmath) build_blmath ;;
+            blcap)  build_blcap  || rc=$? ;;
+            bldiff) build_bldiff || rc=$? ;;
+            blfmt)  build_rust_tool "blfmt" "blfmt" "3/6"   || rc=$? ;;
+            blconv) build_rust_tool "blconv" "blconv" "4/6" || rc=$? ;;
+            blmake) build_blmake || rc=$? ;;
+            blmath) build_blmath || rc=$? ;;
             *)
                 echo "error: unknown tool '$tool'" >&2
                 exit 1
                 ;;
         esac
-        rc=$?
-        set -e
         if [ "$rc" -ne 0 ]; then
             if [ "$rc" -eq 2 ] || [ "$SKIP_MISSING" -eq 1 ]; then
                 [ "$rc" -ne 2 ] && echo "warning: skipping '$tool' (build failed / missing target sysroot libraries)" >&2

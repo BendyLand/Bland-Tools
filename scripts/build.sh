@@ -325,8 +325,18 @@ exec zig cc -target "${local_zig_arch}-macos.12.0" \\
     -isystem "$MACOS_SDK/usr/include"
 EOF
             chmod +x "$WRAP_DIR/target-cc"
-            write_wrapper "$WRAP_DIR/target-cxx" \
-                zig c++ -target "${local_zig_arch}-macos.12.0"
+            cat > "$WRAP_DIR/target-cxx" <<EOF
+#!/usr/bin/env bash
+exec zig c++ -target "${local_zig_arch}-macos.12.0" \\
+    --sysroot "$MACOS_SDK" \\
+    -F"$MACOS_SDK/System/Library/Frameworks" \\
+    -L"$MACOS_SDK/usr/lib" \\
+    -Wno-nullability-completeness \\
+    -Wno-expansion-to-defined \\
+    "\$@" \\
+    -isystem "$MACOS_SDK/usr/include"
+EOF
+            chmod +x "$WRAP_DIR/target-cxx"
             write_wrapper "$WRAP_DIR/target-ar" zig ar
             write_wrapper "$WRAP_DIR/target-ranlib" zig ranlib
 
@@ -529,14 +539,140 @@ verify_target_binary() {
 }
 
 build_blcap() {
-    echo "==> [1/6] Building blcap ($TARGET_PLATFORM)..."
+    echo "==> [1/6] Building blcap + embedded whisper.cpp ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/blcap${EXE_EXT}"
-    "$TARGET_CXX" -std=c++20 -Os -ffunction-sections -fdata-sections \
-        -DBLCAP_SOURCE_DIR="\"$ROOT_DIR/blcap\"" \
-        "$ROOT_DIR/blcap/src/main.cpp" \
-        "$ROOT_DIR/blcap/src/os.cpp" \
-        "$ROOT_DIR/blcap/src/utils.cpp" \
-        $DEAD_STRIP_LDFLAGS $EXTRA_LDFLAGS -o "$out" || return $?
+    local wdir="$ROOT_DIR/blcap/third_party/whisper"
+    local obj_dir="$BUILD_DIR/blcap-obj"
+    mkdir -p "$obj_dir"
+
+    local -a simd_flags=()
+    local -a arch_c_srcs=()
+    local -a arch_cxx_srcs=()
+    if [ "$TARGET_ARCH" = "x86_64" ]; then
+        simd_flags=(-msse4.2 -mavx -mavx2 -mf16c -mfma -mbmi2 -DGGML_SSE42 -DGGML_AVX -DGGML_AVX2 -DGGML_F16C -DGGML_FMA -DGGML_BMI2)
+        arch_c_srcs=("$wdir/ggml/src/ggml-cpu/arch/x86/quants.c")
+        arch_cxx_srcs=("$wdir/ggml/src/ggml-cpu/arch/x86/repack.cpp")
+    elif [ "$TARGET_ARCH" = "arm64" ]; then
+        arch_c_srcs=("$wdir/ggml/src/ggml-cpu/arch/arm/quants.c")
+        arch_cxx_srcs=("$wdir/ggml/src/ggml-cpu/arch/arm/repack.cpp")
+    else
+        simd_flags=(-DGGML_CPU_GENERIC)
+    fi
+
+    local -a os_defs=()
+    local -a os_libs=()
+    case "$TARGET_OS" in
+        linux)
+            os_defs=(-D_GNU_SOURCE -D_XOPEN_SOURCE=600)
+            os_libs=(-lpthread -lm -ldl)
+            ;;
+        macos)
+            os_defs=(-D_DARWIN_C_SOURCE -D_XOPEN_SOURCE=600)
+            os_libs=(-lpthread -lm)
+            ;;
+        freebsd)
+            os_defs=(-D_XOPEN_SOURCE=700 -D__BSD_VISIBLE)
+            os_libs=(-lpthread -lm)
+            ;;
+        windows)
+            os_defs=(-D_CRT_SECURE_NO_WARNINGS -D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR -DNOMINMAX -D_USE_MATH_DEFINES)
+            os_libs=(-lpthread)
+            ;;
+    esac
+
+    local -a common_flags=(
+        -Os -ffunction-sections -fdata-sections -DNDEBUG
+        -Wno-unused-parameter -Wno-unused-function -Wno-deprecated-declarations -Wno-macro-redefined
+        -DGGML_USE_CPU -DGGML_USE_CPU_REPACK -DGGML_SCHED_MAX_COPIES=4
+        -DWHISPER_VERSION="\"1.9.6\""
+        "${os_defs[@]}"
+        "${simd_flags[@]}"
+        -I"$wdir/include"
+        -I"$wdir/src"
+        -I"$wdir/ggml/include"
+        -I"$wdir/ggml/src"
+        -I"$wdir/ggml/src/ggml-cpu"
+        -I"$ROOT_DIR/blcap/src"
+    )
+
+    local -a c_srcs=(
+        "$wdir/ggml/src/ggml.c"
+        "$wdir/ggml/src/ggml-alloc.c"
+        "$wdir/ggml/src/ggml-quants.c"
+        "$wdir/ggml/src/ggml-cpu/ggml-cpu.c"
+        "$wdir/ggml/src/ggml-cpu/quants.c"
+        "${arch_c_srcs[@]}"
+    )
+
+    local -a cxx_srcs=(
+        "$wdir/ggml/src/ggml.cpp"
+        "$wdir/ggml/src/ggml-backend.cpp"
+        "$wdir/ggml/src/ggml-backend-meta.cpp"
+        "$wdir/ggml/src/ggml-backend-dl.cpp"
+        "$wdir/ggml/src/ggml-backend-reg.cpp"
+        "$wdir/ggml/src/ggml-opt.cpp"
+        "$wdir/ggml/src/ggml-threading.cpp"
+        "$wdir/ggml/src/gguf.cpp"
+        "$wdir/ggml/src/ggml-cpu/ggml-cpu.cpp"
+        "$wdir/ggml/src/ggml-cpu/repack.cpp"
+        "$wdir/ggml/src/ggml-cpu/hbm.cpp"
+        "$wdir/ggml/src/ggml-cpu/traits.cpp"
+        "$wdir/ggml/src/ggml-cpu/amx/amx.cpp"
+        "$wdir/ggml/src/ggml-cpu/amx/mmq.cpp"
+        "$wdir/ggml/src/ggml-cpu/tiled/tiled.cpp"
+        "$wdir/ggml/src/ggml-cpu/tiled/tiled-kernel.cpp"
+        "$wdir/ggml/src/ggml-cpu/binary-ops.cpp"
+        "$wdir/ggml/src/ggml-cpu/unary-ops.cpp"
+        "$wdir/ggml/src/ggml-cpu/vec.cpp"
+        "$wdir/ggml/src/ggml-cpu/ops.cpp"
+        "${arch_cxx_srcs[@]}"
+        "$wdir/src/whisper.cpp"
+        "$wdir/src/aneforge/whisper-aneforge.cpp"
+        "$ROOT_DIR/blcap/src/main.cpp"
+        "$ROOT_DIR/blcap/src/os.cpp"
+        "$ROOT_DIR/blcap/src/utils.cpp"
+    )
+
+    local jobs
+    jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+    local -a objs=()
+    local -a pids=()
+    local src rel obj pid fail=0
+
+    for src in "${c_srcs[@]}"; do
+        rel="${src#$ROOT_DIR/blcap/}"
+        obj="$obj_dir/${rel//\//__}.o"
+        objs+=("$obj")
+        if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
+            "$TARGET_CC" -std=c11 "${common_flags[@]}" -c "$src" -o "$obj" &
+            pids+=($!)
+            if [ "${#pids[@]}" -ge "$jobs" ]; then
+                for pid in "${pids[@]}"; do wait "$pid" || fail=1; done
+                pids=()
+                [ "$fail" -eq 0 ] || return 1
+            fi
+        fi
+    done
+
+    for src in "${cxx_srcs[@]}"; do
+        rel="${src#$ROOT_DIR/blcap/}"
+        obj="$obj_dir/${rel//\//__}.o"
+        objs+=("$obj")
+        if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
+            "$TARGET_CXX" -std=c++20 "${common_flags[@]}" -c "$src" -o "$obj" &
+            pids+=($!)
+            if [ "${#pids[@]}" -ge "$jobs" ]; then
+                for pid in "${pids[@]}"; do wait "$pid" || fail=1; done
+                pids=()
+                [ "$fail" -eq 0 ] || return 1
+            fi
+        fi
+    done
+
+    for pid in "${pids[@]}"; do wait "$pid" || fail=1; done
+    [ "$fail" -eq 0 ] || return 1
+
+    "$TARGET_CXX" -Os "${objs[@]}" "${os_libs[@]}" $DEAD_STRIP_LDFLAGS $EXTRA_LDFLAGS -o "$out" || return $?
     strip_binary "$out"
     verify_target_binary "$out" || return $?
 }

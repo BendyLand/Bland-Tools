@@ -62,7 +62,7 @@ extern const size_t bland_embedded_pak_len;
 #endif
 
 #ifndef BLANDTOOLS_VERSION
-#define BLANDTOOLS_VERSION "0.2.0"
+#define BLANDTOOLS_VERSION "0.3.0"
 #endif
 
 #define BLAND_PATH_MAX 4096

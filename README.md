@@ -14,7 +14,7 @@ Over time, building separate standalone utilities (`blfmt`, `bldiff`, `blmake`, 
 
 | Tool | Language | Description |
 | :--- | :--- | :--- |
-| **`blcap`** | C++20 | Automatic video captioning & SRT subtitle generator powered by FFmpeg and Whisper |
+| **`blcap`** | C++20 + C11 (`whisper.cpp`) | Automatic video captioning & SRT subtitle generator with embedded in-process Whisper inference and built-in `blcap setup` / `blcap models` provisioning |
 | **`blconv`** | Rust + C | Universal format converter for images (including HEIC/WebP), audio, video, PDFs, Markdown, and data (`json`/`yaml`/`toml`/`xml`/`csv`) |
 | **`bldiff`** | Go | Clean terminal side-by-side & visual marker diff viewer |
 | **`blfmt`** | Rust + Tree-sitter | AST-driven C, C++, and plain-text formatter |
@@ -25,7 +25,7 @@ Over time, building separate standalone utilities (`blfmt`, `bldiff`, `blmake`, 
 
 ## Orchestrator Usage
 
-Once built, `blandtools` contains all six tools inside a single executable (~3.9 MB):
+Once built, `blandtools` contains all six tools inside a single executable (~4.3 MB):
 
 ```bash
 # Run any included tool directly
@@ -33,7 +33,8 @@ blandtools blfmt file.c
 blandtools bldiff old.c new.c
 blandtools blmake build
 blandtools blconv input.png output.webp
-blandtools blcap --check
+blandtools blcap setup --model base.en-q5_1
+blandtools blcap video.mp4
 blandtools blmath add 10 5 3
 
 # Pin a default tool so blandtools acts as a direct passthrough

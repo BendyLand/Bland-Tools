@@ -81,6 +81,9 @@ test: build
 	./blandtools blcap --help >/dev/null
 	./blandtools blmake --version >/dev/null
 	./blandtools blmath help >/dev/null
+	./blandtools math add 2 3 >/dev/null
+	./blandtools fmt --help >/dev/null
+	./blandtools diff --help >/dev/null
 	@echo "All embedded subtool smoke checks passed!"
 
 clean:

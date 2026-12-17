@@ -25,28 +25,34 @@ Over time, building separate standalone utilities (`blfmt`, `bldiff`, `blmake`, 
 
 ## Orchestrator Usage
 
-Once built, `blandtools` contains all six tools inside a single executable (~4.3 MB):
+Once built, `blandtools` contains all six tools inside a single executable (~4.3 MB). Every tool can be invoked either by its full `bl`-prefixed name (`blfmt`, `bldiff`, `blmake`, `blconv`, `blcap`, `blmath`) or its short generic name (`fmt`, `diff`, `make`, `conv`, `cap`, `math`)—ideal when aliasing or linking `blandtools` as `bl`:
 
 ```bash
-# Run any included tool directly
-blandtools blfmt file.c
-blandtools bldiff old.c new.c
-blandtools blmake build
-blandtools blconv input.png output.webp
-blandtools blcap setup --model base.en-q5_1
-blandtools blcap video.mp4
-blandtools blmath add 10 5 3
+# Run any included tool by full name OR short generic name
+blandtools blfmt file.c        # or: blandtools fmt file.c
+blandtools bldiff old.c new.c  # or: blandtools diff old.c new.c
+blandtools blmake build        # or: blandtools make build
+blandtools blconv a.png b.webp # or: blandtools conv a.png b.webp
+blandtools blcap video.mp4     # or: blandtools cap video.mp4
+blandtools blmath add 10 5 3   # or: blandtools math add 10 5 3
 
-# Pin a default tool so blandtools acts as a direct passthrough
-blandtools use blfmt
-blandtools file.c              # Executes: blfmt file.c
-blandtools -w src/main.c       # Executes: blfmt -w src/main.c
+# Alias or symlink 'bl -> blandtools' for ultra-short commands:
+alias bl='blandtools'
+bl fmt -w src/main.c
+bl diff old.c new.c
+bl math mean 4 8 15 16 23 42
+bl cap setup --model base.en-q5_1
+
+# Pin a default tool (accepts full or short name) so blandtools/bl acts as a direct passthrough
+bl use fmt
+bl file.c                      # Executes: blfmt file.c
+bl -w src/main.c               # Executes: blfmt -w src/main.c
 
 # Check or clear the active default tool
-blandtools use
-blandtools use --clear         # Aliases: none, reset, unuse
+bl use
+bl use --clear                 # Aliases: none, reset, unuse
 
-# Optional: create direct symlinks (blcap, blconv, bldiff, blfmt, blmake, blmath -> blandtools)
+# Optional: create direct symlinks (bl, blcap, blconv, bldiff, blfmt, blmake, blmath -> blandtools)
 blandtools --bland-links ~/.local/bin
 
 # Inspect embedded tool sizes, compression savings, and cache status

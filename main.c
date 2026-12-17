@@ -1,10 +1,12 @@
 /*
  * main.c - blandtools orchestrator and on-demand compressed binary loader.
  *
- * Dispatches commands to embedded sub-binaries (blcap, blconv, bldiff, blfmt,
- * blmake, blmath), supports persistent default-tool passthrough (`blandtools use <tool>`),
- * multi-call argv[0] symlink dispatch, content-addressed lazy caching with
- * automatic stale-version pruning, and Linux zero-disk memfd execution.
+ * Dispatches commands to embedded sub-binaries via full (`blcap`, `blconv`,
+ * `bldiff`, `blfmt`, `blmake`, `blmath`) or short (`cap`, `conv`, `diff`,
+ * `fmt`, `make`, `math`) names, supports persistent default-tool passthrough
+ * (`blandtools use <tool>`), multi-call argv[0] symlink dispatch (including
+ * `bl` -> `blandtools`), content-addressed lazy caching with automatic
+ * stale-version pruning, and Linux zero-disk memfd execution.
  */
 
 #define _GNU_SOURCE
@@ -62,7 +64,7 @@ extern const size_t bland_embedded_pak_len;
 #endif
 
 #ifndef BLANDTOOLS_VERSION
-#define BLANDTOOLS_VERSION "0.3.0"
+#define BLANDTOOLS_VERSION "0.3.1"
 #endif
 
 #define BLAND_PATH_MAX 4096
@@ -343,6 +345,8 @@ static void bland_normalize_tool_name(const char *raw, char out[BLAND_TOOL_NAME_
 static int bland_is_self_name(const char *norm_name)
 {
     return (norm_name[0] == '\0' ||
+            strcmp(norm_name, "bl") == 0 ||
+            strcmp(norm_name, "bland") == 0 ||
             strcmp(norm_name, "blandtools") == 0 ||
             strcmp(norm_name, "bland-tools") == 0 ||
             strncmp(norm_name, "blandtools-", 11) == 0);
@@ -474,19 +478,41 @@ static int pak_open(BlandPakHandle *h, const char *argv0)
     return 0;
 }
 
-static const BlandPakEntry *pak_find_tool(const BlandPakHandle *h, const char *raw_name)
+static const BlandPakEntry *pak_find_tool_mode(const BlandPakHandle *h,
+                                               const char *raw_name,
+                                               int allow_short_alias)
 {
     char norm[BLAND_TOOL_NAME_MAX];
+    char prefixed[BLAND_TOOL_NAME_MAX];
     uint32_t i;
     if (!h->loaded || !raw_name || !raw_name[0]) return NULL;
     bland_normalize_tool_name(raw_name, norm);
     if (!norm[0]) return NULL;
+
+    /* 1. Exact match (e.g. "blfmt", "blmath") */
     for (i = 0; i < h->footer.entry_count; ++i) {
         if (strcmp(h->entries[i].name, norm) == 0) {
             return &h->entries[i];
         }
     }
+
+    /* 2. Prefixless short-name match (e.g. "fmt" -> "blfmt", "math" -> "blmath") */
+    if (allow_short_alias && strncmp(norm, "bl", 2) != 0 &&
+        strlen(norm) + 2 < BLAND_TOOL_NAME_MAX) {
+        snprintf(prefixed, sizeof(prefixed), "bl%s", norm);
+        for (i = 0; i < h->footer.entry_count; ++i) {
+            if (strcmp(h->entries[i].name, prefixed) == 0) {
+                return &h->entries[i];
+            }
+        }
+    }
+
     return NULL;
+}
+
+static const BlandPakEntry *pak_find_tool(const BlandPakHandle *h, const char *raw_name)
+{
+    return pak_find_tool_mode(h, raw_name, 1);
 }
 
 /* Decompress ONLY the requested tool's stream and verify CRC-32 & FNV-1a */
@@ -1030,6 +1056,15 @@ static int bland_write_default_tool(const char *tool_name)
  * Orchestrator CLI Commands (use, list, cache, links, help)
  * ------------------------------------------------------------------------- */
 
+static void bland_format_tool_label(const BlandPakEntry *e, char out[64])
+{
+    if (strncmp(e->name, "bl", 2) == 0 && e->name[2] != '\0') {
+        snprintf(out, 64, "%s (%s)", e->name, e->name + 2);
+    } else {
+        snprintf(out, 64, "%s", e->name);
+    }
+}
+
 static void bland_print_tools_table(const BlandPakHandle *h)
 {
     char cache_dir[BLAND_PATH_MAX];
@@ -1043,23 +1078,25 @@ static void bland_print_tools_table(const BlandPakHandle *h)
     }
 
     bland_get_cache_dir(cache_dir);
-    printf("  %-10s %10s %10s %7s  %-13s %-10s\n",
-           "TOOL", "RAW", "PACKED", "SAVED", "CODEC", "STATE");
-    printf("  %-10s %10s %10s %7s  %-13s %-10s\n",
-           "----", "---", "------", "-----", "-----", "-----");
+    printf("  %-16s %10s %10s %7s  %-13s %-10s\n",
+           "TOOL (ALIAS)", "RAW", "PACKED", "SAVED", "CODEC", "STATE");
+    printf("  %-16s %10s %10s %7s  %-13s %-10s\n",
+           "------------", "---", "------", "-----", "-----", "-----");
 
     for (i = 0; i < h->footer.entry_count; ++i) {
         const BlandPakEntry *e = &h->entries[i];
+        char label[64];
         char cpath[BLAND_PATH_MAX];
         int cached;
         double saved = e->raw_size > 0
             ? (100.0 * (1.0 - (double)e->comp_size / (double)e->raw_size))
             : 0.0;
+        bland_format_tool_label(e, label);
         bland_cache_entry_path(cache_dir, e, cpath);
         cached = bland_is_cached_valid(cpath, e->raw_size);
 
-        printf("  %-10s %7.2f MB %7.2f MB %6.1f%%  %-13s %-10s\n",
-               e->name,
+        printf("  %-16s %7.2f MB %7.2f MB %6.1f%%  %-13s %-10s\n",
+               label,
                (double)e->raw_size / (1024.0 * 1024.0),
                (double)e->comp_size / (1024.0 * 1024.0),
                saved,
@@ -1082,8 +1119,9 @@ static void bland_print_help(const BlandPakHandle *h, const char *default_tool)
 {
     printf("blandtools v%s - Unified multi-tool orchestrator\n\n", BLANDTOOLS_VERSION);
     printf("Usage:\n");
-    printf("  blandtools <tool> [args...]        Run an embedded subtool directly\n");
-    printf("  blandtools use <tool>              Set persistent default tool for passthrough\n");
+    printf("  blandtools <tool> [args...]        Run an embedded subtool (e.g. 'blfmt' or 'fmt')\n");
+    printf("  bl <tool> [args...]                Short alias form (e.g. 'bl fmt', 'bl math')\n");
+    printf("  blandtools use <tool>              Set persistent default tool (accepts full or short name)\n");
     printf("  blandtools use --clear             Clear default tool (aliases: none, reset, -c)\n");
     printf("  blandtools use                     Show current default tool\n");
     printf("  blandtools [args...]               Pass through to default tool (when configured)\n");
@@ -1091,7 +1129,7 @@ static void bland_print_help(const BlandPakHandle *h, const char *default_tool)
     printf("Orchestrator Management:\n");
     printf("  blandtools --bland-list            Show embedded tools, compression, & cache state\n");
     printf("  blandtools --bland-cache [cmd]     Manage on-demand cache: status|warm|clean|path\n");
-    printf("  blandtools --bland-links <dir>     Create direct tool symlinks in <dir>\n");
+    printf("  blandtools --bland-links <dir>     Create 'bl' + 'bl*' tool symlinks in <dir>\n");
     printf("  blandtools --bland-help            Show this orchestrator help menu\n");
     printf("  blandtools --bland-version         Print orchestrator version\n\n");
     printf("Active default tool: %s\n\n", (default_tool && default_tool[0]) ? default_tool : "(none)");
@@ -1103,10 +1141,12 @@ static int cmd_use(const BlandPakHandle *h, int argc, char **argv)
 {
     char current[BLAND_TOOL_NAME_MAX];
     char target[BLAND_TOOL_NAME_MAX];
+    const BlandPakEntry *matched = NULL;
 
     if (argc == 0) {
         if (bland_read_default_tool(current) == 0) {
-            printf("Active default tool: %s\n", current);
+            matched = pak_find_tool(h, current);
+            printf("Active default tool: %s\n", matched ? matched->name : current);
         } else {
             printf("Active default tool: (none)\n");
         }
@@ -1114,7 +1154,12 @@ static int cmd_use(const BlandPakHandle *h, int argc, char **argv)
             uint32_t i;
             printf("Available tools:");
             for (i = 0; i < h->footer.entry_count; ++i) {
-                printf(" %s", h->entries[i].name);
+                const char *nm = h->entries[i].name;
+                if (strncmp(nm, "bl", 2) == 0 && nm[2] != '\0') {
+                    printf(" %s/%s", nm, nm + 2);
+                } else {
+                    printf(" %s", nm);
+                }
             }
             printf("\n");
         }
@@ -1135,14 +1180,23 @@ static int cmd_use(const BlandPakHandle *h, int argc, char **argv)
         return 1;
     }
 
-    if (h->loaded && !pak_find_tool(h, target)) {
-        uint32_t i;
-        fprintf(stderr, "blandtools: unknown tool '%s' (available:", argv[0]);
-        for (i = 0; i < h->footer.entry_count; ++i) {
-            fprintf(stderr, " %s", h->entries[i].name);
+    if (h->loaded) {
+        matched = pak_find_tool(h, target);
+        if (!matched) {
+            uint32_t i;
+            fprintf(stderr, "blandtools: unknown tool '%s' (available:", argv[0]);
+            for (i = 0; i < h->footer.entry_count; ++i) {
+                const char *nm = h->entries[i].name;
+                if (strncmp(nm, "bl", 2) == 0 && nm[2] != '\0') {
+                    fprintf(stderr, " %s/%s", nm, nm + 2);
+                } else {
+                    fprintf(stderr, " %s", nm);
+                }
+            }
+            fprintf(stderr, ")\n");
+            return 1;
         }
-        fprintf(stderr, ")\n");
-        return 1;
+        snprintf(target, sizeof(target), "%s", matched->name);
     }
 
     if (bland_write_default_tool(target) != 0) return 1;
@@ -1221,6 +1275,28 @@ static int cmd_cache(BlandPakHandle *h, const char *subcmd)
     return 1;
 }
 
+static int bland_create_single_link(const char *self_path, const char *target_dir, const char *link_name)
+{
+    char link_path[BLAND_PATH_MAX];
+    snprintf(link_path, sizeof(link_path), "%s%c%s%s",
+             target_dir, BLAND_PATH_SEP, link_name, BLAND_EXE_EXT);
+#if defined(_WIN32)
+    if (!CopyFileA(self_path, link_path, FALSE)) {
+        fprintf(stderr, "blandtools: failed creating '%s'\n", link_path);
+        return -1;
+    }
+#else
+    unlink(link_path);
+    if (symlink(self_path, link_path) != 0) {
+        fprintf(stderr, "blandtools: symlink '%s' -> '%s' failed: %s\n",
+                link_path, self_path, strerror(errno));
+        return -1;
+    }
+#endif
+    printf("  linked %s -> %s\n", link_path, self_path);
+    return 0;
+}
+
 static int cmd_links(const BlandPakHandle *h, const char *target_dir)
 {
     uint32_t i;
@@ -1237,24 +1313,16 @@ static int cmd_links(const BlandPakHandle *h, const char *target_dir)
         return 1;
     }
 
+    /* Install short orchestrator link `bl -> blandtools` */
+    if (bland_create_single_link(h->self_path, target_dir, "bl") != 0) {
+        return 1;
+    }
+
+    /* Install prefixed per-tool links (`blfmt`, `bldiff`, ...) without shadowing system `make`/`diff`/`fmt` */
     for (i = 0; i < h->footer.entry_count; ++i) {
-        char link_path[BLAND_PATH_MAX];
-        snprintf(link_path, sizeof(link_path), "%s%c%s%s",
-                 target_dir, BLAND_PATH_SEP, h->entries[i].name, BLAND_EXE_EXT);
-#if defined(_WIN32)
-        if (!CopyFileA(h->self_path, link_path, FALSE)) {
-            fprintf(stderr, "blandtools: failed creating '%s'\n", link_path);
+        if (bland_create_single_link(h->self_path, target_dir, h->entries[i].name) != 0) {
             return 1;
         }
-#else
-        unlink(link_path);
-        if (symlink(h->self_path, link_path) != 0) {
-            fprintf(stderr, "blandtools: symlink '%s' -> '%s' failed: %s\n",
-                    link_path, h->self_path, strerror(errno));
-            return 1;
-        }
-#endif
-        printf("  linked %s -> %s\n", link_path, h->self_path);
     }
     return 0;
 }
@@ -1275,11 +1343,11 @@ int main(int argc, char **argv)
 
     (void)pak_open(&pak, argc > 0 ? argv[0] : NULL);
 
-    /* 1. Multi-call argv[0] dispatch (e.g. symlinked `blfmt -> blandtools`) */
+    /* 1. Multi-call argv[0] dispatch (e.g. symlinked `blfmt -> blandtools`, exact match only) */
     if (argc > 0 && argv[0]) {
         bland_normalize_tool_name(argv[0], invoked_name);
         if (!bland_is_self_name(invoked_name)) {
-            entry = pak_find_tool(&pak, invoked_name);
+            entry = pak_find_tool_mode(&pak, invoked_name, 0);
             if (entry) {
                 return bland_dispatch_entry(&pak, entry, argc - 1, argv + 1, 0);
             }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/build.sh - Cross-platform space-optimized builder for blandtools and its child tools.
 #
-# Rebuilds each child project (blcap, blconv, bldiff, blfmt, blmake)
+# Rebuilds each child project (blcap, blconv, bldiff, blfmt, blmake, blmath)
 # for the target platform with size-optimization & symbol stripping, builds the
 # host packer and target orchestrator stub, and packs all subtools into a single
 # self-contained executable (plus optional .tar.gz release archive).
@@ -13,6 +13,7 @@ cd "$ROOT_DIR"
 
 TOOLCHAIN_ROOT="${BLANDTOOLS_TOOLCHAIN_DIR:-$HOME/.local/lib/blandtools-toolchains}"
 for tc_path in \
+    "$TOOLCHAIN_ROOT/odin" \
     "$TOOLCHAIN_ROOT/zig" \
     "$TOOLCHAIN_ROOT/llvm-mingw/bin" \
     "$HOME/.local/bin" \
@@ -55,7 +56,7 @@ HOST_ARCH="$(detect_host_arch)"
 HOST_PLATFORM="${HOST_OS}-${HOST_ARCH}"
 
 TARGET_PLATFORM="${PLATFORM:-$HOST_PLATFORM}"
-SELECTED_TOOLS="${TOOLS:-blcap blconv bldiff blfmt blmake}"
+SELECTED_TOOLS="${TOOLS:-blcap blconv bldiff blfmt blmake blmath}"
 CODEC="${CODEC:-auto}"
 EMBED_MODE="${EMBED_MODE:-auto}" # auto | trailer | section
 SKIP_SUBTOOLS=0
@@ -74,7 +75,7 @@ Options:
                                       windows-x86_64, windows-arm64,
                                       freebsd-x86_64
   --tools "<list>"         Space-separated subset of tools to bundle
-                           (default: "blcap blconv bldiff blfmt blmake")
+                           (default: "blcap blconv bldiff blfmt blmake blmath")
   --codec <codec>          Compression codec: auto (default), xz, deflate, raw
   --embed-section          Compile payload into C section instead of trailer
   --orchestrator-only      Repack already-staged subtools without rebuilding them
@@ -528,7 +529,7 @@ verify_target_binary() {
 }
 
 build_blcap() {
-    echo "==> [1/5] Building blcap ($TARGET_PLATFORM)..."
+    echo "==> [1/6] Building blcap ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/blcap${EXE_EXT}"
     "$TARGET_CXX" -std=c++20 -Os -ffunction-sections -fdata-sections \
         -DBLCAP_SOURCE_DIR="\"$ROOT_DIR/blcap\"" \
@@ -541,7 +542,7 @@ build_blcap() {
 }
 
 build_bldiff() {
-    echo "==> [2/5] Building bldiff ($TARGET_PLATFORM)..."
+    echo "==> [2/6] Building bldiff ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/bldiff${EXE_EXT}"
     local sub_rc=0
     (
@@ -647,7 +648,7 @@ ensure_host_blmake() {
 }
 
 build_blmake() {
-    echo "==> [5/5] Building blmake ($TARGET_PLATFORM)..."
+    echo "==> [5/6] Building blmake ($TARGET_PLATFORM)..."
     local out="$STAGE_DIR/blmake${EXE_EXT}"
     local host_blmake="$ROOT_DIR/build/host-blmake"
     local sub_rc=0
@@ -728,6 +729,81 @@ build_blmake() {
     verify_target_binary "$out" || return $?
 }
 
+build_blmath() {
+    echo "==> [6/6] Building blmath ($TARGET_PLATFORM)..."
+    local out="$STAGE_DIR/blmath${EXE_EXT}"
+    local odin_bin="${ODIN:-$(command -v odin || true)}"
+    if [ -z "$odin_bin" ]; then
+        echo "error: odin compiler not found in PATH; install Odin or run ./scripts/setup-cross.sh" >&2
+        return 1
+    fi
+
+    local odin_target=""
+    local obj_ext=".o"
+    case "$TARGET_PLATFORM" in
+        linux-x86_64)   odin_target="linux_amd64" ;;
+        linux-arm64)    odin_target="linux_arm64" ;;
+        macos-x86_64)   odin_target="darwin_amd64" ;;
+        macos-arm64)    odin_target="darwin_arm64" ;;
+        windows-x86_64) odin_target="windows_amd64"; obj_ext=".obj" ;;
+        freebsd-x86_64) odin_target="freebsd_amd64" ;;
+        windows-arm64)
+            echo "warning: skipping blmath for windows-arm64 (Odin compiler does not expose a windows_arm64 target yet)" >&2
+            return 2
+            ;;
+        *)
+            echo "error: unsupported Odin target for platform '$TARGET_PLATFORM'" >&2
+            return 1
+            ;;
+    esac
+
+    local -a odin_flags=(
+        -o:size
+        -no-bounds-check
+        -disable-assert
+        -source-code-locations:none
+    )
+
+    if [ "$IS_CROSS" -eq 0 ]; then
+        "$odin_bin" build "$ROOT_DIR/blmath" \
+            -target:"$odin_target" \
+            "${odin_flags[@]}" \
+            -out:"$out" || return $?
+    else
+        local obj_out="$BUILD_DIR/blmath${obj_ext}"
+        rm -f "$obj_out"
+        "$odin_bin" build "$ROOT_DIR/blmath" \
+            -target:"$odin_target" \
+            -build-mode:obj \
+            "${odin_flags[@]}" \
+            -out:"$obj_out" || return $?
+
+        case "$TARGET_OS" in
+            linux|freebsd)
+                "$TARGET_CC" -Os "$obj_out" -lm -lc $DEAD_STRIP_LDFLAGS $EXTRA_LDFLAGS -o "$out" || return $?
+                ;;
+            macos)
+                "$TARGET_CC" -Os "$obj_out" -lSystem $DEAD_STRIP_LDFLAGS $EXTRA_LDFLAGS -o "$out" || return $?
+                ;;
+            windows)
+                local win_shim="$BUILD_DIR/shims/odin_win_shim.c"
+                cat > "$win_shim" <<'EOF'
+int _fltused = 1;
+#if defined(__x86_64__)
+__asm__(".global __chkstk\n__chkstk:\n\tjmp ___chkstk_ms\n");
+#endif
+EOF
+                "$TARGET_CC" -Os -municode "$obj_out" "$win_shim" \
+                    -lbcrypt -lkernel32 -lntdll -lshell32 \
+                    $DEAD_STRIP_LDFLAGS $EXTRA_LDFLAGS -o "$out" || return $?
+                ;;
+        esac
+    fi
+
+    strip_binary "$out"
+    verify_target_binary "$out" || return $?
+}
+
 declare -a PACK_SPECS=()
 
 if [ "$SKIP_SUBTOOLS" -eq 0 ]; then
@@ -736,9 +812,10 @@ if [ "$SKIP_SUBTOOLS" -eq 0 ]; then
         case "$tool" in
             blcap)  build_blcap ;;
             bldiff) build_bldiff ;;
-            blfmt)  build_rust_tool "blfmt" "blfmt" "3/5" ;;
-            blconv) build_rust_tool "blconv" "blconv" "4/5" ;;
+            blfmt)  build_rust_tool "blfmt" "blfmt" "3/6" ;;
+            blconv) build_rust_tool "blconv" "blconv" "4/6" ;;
             blmake) build_blmake ;;
+            blmath) build_blmath ;;
             *)
                 echo "error: unknown tool '$tool'" >&2
                 exit 1
@@ -747,8 +824,8 @@ if [ "$SKIP_SUBTOOLS" -eq 0 ]; then
         rc=$?
         set -e
         if [ "$rc" -ne 0 ]; then
-            if [ "$SKIP_MISSING" -eq 1 ]; then
-                echo "warning: skipping '$tool' (build failed / missing target sysroot libraries)" >&2
+            if [ "$rc" -eq 2 ] || [ "$SKIP_MISSING" -eq 1 ]; then
+                [ "$rc" -ne 2 ] && echo "warning: skipping '$tool' (build failed / missing target sysroot libraries)" >&2
                 continue
             fi
             echo "error: failed building '$tool' for $TARGET_PLATFORM" >&2
@@ -760,6 +837,9 @@ else
     for tool in $SELECTED_TOOLS; do
         if [ -f "${STAGE_DIR}/${tool}${EXE_EXT}" ]; then
             PACK_SPECS+=("${tool}=${STAGE_DIR}/${tool}${EXE_EXT}")
+        elif [ "$tool" = "blmath" ] && [ "$TARGET_PLATFORM" = "windows-arm64" ]; then
+            echo "warning: skipping blmath for windows-arm64 (target unsupported by Odin)" >&2
+            continue
         else
             echo "error: staged binary '${STAGE_DIR}/${tool}${EXE_EXT}' not found; run without --orchestrator-only first" >&2
             exit 1

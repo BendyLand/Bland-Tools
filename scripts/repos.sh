@@ -7,16 +7,16 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-ALL_SUBMODULES=(blcap blconv bldiff blfmt blmake)
+ALL_SUBMODULES=(blcap blconv bldiff blfmt blmake blmath)
 
 resolve_submodule() {
     local name="${1%/}"
     case "$name" in
-        blcap|blconv|bldiff|blfmt|blmake)
+        blcap|blconv|bldiff|blfmt|blmake|blmath)
             printf '%s\n' "$name"
             ;;
         *)
-            echo "error: unknown tool repository '$1' (available: blcap, blconv, bldiff, blfmt, blmake)" >&2
+            echo "error: unknown tool repository '$1' (available: blcap, blconv, bldiff, blfmt, blmake, blmath)" >&2
             return 1
             ;;
     esac
@@ -61,7 +61,7 @@ Commands:
   help                             Show this help message
 
 Tools:
-  blcap, blconv, bldiff, blfmt, blmake
+  blcap, blconv, bldiff, blfmt, blmake, blmath
 
 Examples:
   ./scripts/repos.sh status

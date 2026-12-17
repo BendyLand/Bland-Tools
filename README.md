@@ -4,11 +4,11 @@
 
 ## Why This Exists
 
-Over time, building separate standalone utilities (`blfmt`, `bldiff`, `blmake`, `blconv`, `blcap`) across different languages (C, C++, Rust, Go) makes them harder to discover, keep track of, and set up on a new environment.
+Over time, building separate standalone utilities (`blfmt`, `bldiff`, `blmake`, `blconv`, `blcap`, `blmath`) across different languages (C, C++, Rust, Go, Odin) makes them harder to discover, keep track of, and set up on a new environment.
 
 `bland-tools` solves both sides of that problem:
 1. **One place to find everything**: Every tool is linked here as a tracked Git submodule, so browsing or cloning `bland-tools` gives you the entire suite at once—while still letting each individual project evolve independently in its own repository.
-2. **One binary to carry around**: Instead of installing and managing five separate executables per platform, `blandtools` packs compressed builds of every sub-tool inside itself and dispatches commands straight to the right tool (or acts as a transparent passthrough to whichever default tool you `use` most right now).
+2. **One binary to carry around**: Instead of installing and managing six separate executables per platform, `blandtools` packs compressed builds of every sub-tool inside itself and dispatches commands straight to the right tool (or acts as a transparent passthrough to whichever default tool you `use` most right now).
 
 ### Included Tools
 
@@ -19,12 +19,13 @@ Over time, building separate standalone utilities (`blfmt`, `bldiff`, `blmake`, 
 | **`bldiff`** | Go | Clean terminal side-by-side & visual marker diff viewer |
 | **`blfmt`** | Rust + Tree-sitter | AST-driven C, C++, and plain-text formatter |
 | **`blmake`** | C + embedded Lua | Zero-dependency C/C++ build system and multi-backend project generator (`CMake`, `Make`, `Ninja`, `VS`, `Xcode`, `compdb`) |
+| **`blmath`** | Odin | Fast CLI math & statistics utility (`add`, `sub`, `mult`, `div`, `mod`, `mean`, `median`, `range`, `sort`, `rsort`) |
 
 ---
 
 ## Orchestrator Usage
 
-Once built, `blandtools` contains all five tools inside a single executable (~3.7 MB):
+Once built, `blandtools` contains all six tools inside a single executable (~3.9 MB):
 
 ```bash
 # Run any included tool directly
@@ -33,6 +34,7 @@ blandtools bldiff old.c new.c
 blandtools blmake build
 blandtools blconv input.png output.webp
 blandtools blcap --check
+blandtools blmath add 10 5 3
 
 # Pin a default tool so blandtools acts as a direct passthrough
 blandtools use blfmt
@@ -43,7 +45,7 @@ blandtools -w src/main.c       # Executes: blfmt -w src/main.c
 blandtools use
 blandtools use --clear         # Aliases: none, reset, unuse
 
-# Optional: create direct symlinks (blcap, blconv, bldiff, blfmt, blmake -> blandtools)
+# Optional: create direct symlinks (blcap, blconv, bldiff, blfmt, blmake, blmath -> blandtools)
 blandtools --bland-links ~/.local/bin
 
 # Inspect embedded tool sizes, compression savings, and cache status

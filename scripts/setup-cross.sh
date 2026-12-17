@@ -7,6 +7,7 @@
 #   - Zig 0.13.0 (C/C++ cross-compiler + glibc aarch64 sysroot + Mach-O linker)
 #   - cargo-zigbuild (Rust + C cross-builder for linux-arm64 & macos-*)
 #   - llvm-mingw UCRT (x86_64 + arm64 MinGW Clang/C++20 + Rust gnullvm linker)
+#   - Odin compiler (for cross-target blmath builds when not already in PATH)
 #   - MacOSX14.5.sdk (macOS framework headers & universal x86_64/arm64 .tbd stubs)
 
 set -euo pipefail
@@ -17,7 +18,10 @@ LOCAL_BIN="$HOME/.local/bin"
 CARGO_BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
 DL_DIR="$TOOLCHAIN_ROOT/.downloads"
 
-export PATH="$TOOLCHAIN_ROOT/zig:$TOOLCHAIN_ROOT/llvm-mingw/bin:$LOCAL_BIN:$CARGO_BIN:$PATH"
+export PATH="$TOOLCHAIN_ROOT/odin:$TOOLCHAIN_ROOT/zig:$TOOLCHAIN_ROOT/llvm-mingw/bin:$LOCAL_BIN:$CARGO_BIN:$PATH"
+
+ODIN_VERSION="dev-2025-02"
+ODIN_URL="https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/odin-linux-amd64-${ODIN_VERSION}.tar.gz"
 
 ZIG_VERSION="0.13.0"
 ZIG_URL="https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz"
@@ -60,6 +64,7 @@ if [ "${1:-}" = "--check" ]; then
 fi
 
 check_ready() {
+    command -v odin >/dev/null 2>&1 || return 1
     command -v zig >/dev/null 2>&1 || return 1
     command -v cargo-zigbuild >/dev/null 2>&1 || return 1
     command -v x86_64-w64-mingw32-clang >/dev/null 2>&1 || return 1
@@ -164,7 +169,28 @@ else
     echo "==> MacOSX.sdk already available: $TOOLCHAIN_ROOT/MacOSX.sdk"
 fi
 
-# 5. Install Rust cross-compilation targets & pre-fetch multi-OS crates
+# 5. Install Odin compiler if not already installed
+if ! command -v odin >/dev/null 2>&1; then
+    echo "==> Installing Odin (${ODIN_VERSION})..."
+    archive="$DL_DIR/odin-${ODIN_VERSION}.tar.gz"
+    fetch_file "$ODIN_URL" "$archive"
+    rm -rf "$TOOLCHAIN_ROOT/odin" "$DL_DIR/odin-extract"
+    mkdir -p "$DL_DIR/odin-extract"
+    tar -xzf "$archive" -C "$DL_DIR/odin-extract"
+    odin_extracted="$(find "$DL_DIR/odin-extract" -maxdepth 2 -type f -name "odin" -exec dirname {} \; | head -n 1)"
+    if [ -z "$odin_extracted" ]; then
+        echo "error: failed to locate extracted odin directory" >&2
+        exit 1
+    fi
+    mv "$odin_extracted" "$TOOLCHAIN_ROOT/odin"
+    chmod +x "$TOOLCHAIN_ROOT/odin/odin"
+    ln -sf "$TOOLCHAIN_ROOT/odin/odin" "$LOCAL_BIN/odin"
+    rm -rf "$DL_DIR/odin-extract" "$archive"
+else
+    echo "==> Odin already available: $(command -v odin)"
+fi
+
+# 6. Install Rust cross-compilation targets & pre-fetch multi-OS crates
 echo "==> Ensuring Rust target triples are installed..."
 rustup target add "${RUST_TARGETS[@]}"
 

@@ -10,7 +10,7 @@ cd "$ROOT_DIR"
 
 DEFAULT_PLATFORMS="linux-x86_64 linux-arm64 windows-x86_64 windows-arm64 macos-x86_64 macos-arm64"
 PLATFORMS="${PLATFORMS:-$DEFAULT_PLATFORMS}"
-TOOLS="${TOOLS:-blcap blconv bldiff blfmt blmake}"
+TOOLS="${TOOLS:-blcap blconv bldiff blfmt blmake blmath}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist/releases}"
 DO_UPDATE=1
 DO_CLEAN=0

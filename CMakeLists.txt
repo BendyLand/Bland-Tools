@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
-project(blandtools VERSION 0.1.0 LANGUAGES C)
+project(blandtools VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(BLAND_ENABLE_LZMA "Use liblzma (XZ + BCJ) for higher binary compression when available" ON)
 option(BLAND_BUILD_SUBTOOLS "Invoke platform build script to build & pack all child subtools" ON)
-set(BLAND_TOOLS "blcap blconv bldiff blfmt blmake" CACHE STRING "Space-separated subtools to embed")
+set(BLAND_TOOLS "blcap blconv bldiff blfmt blmake blmath" CACHE STRING "Space-separated subtools to embed")
 
 set(ZLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/blmake/contrib/zlib")
 set(ZLIB_DEC_SRCS

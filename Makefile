@@ -2,7 +2,7 @@
 
 PREFIX   ?= $(HOME)/.local
 PLATFORM ?=
-TOOLS    ?= blcap blconv bldiff blfmt blmake
+TOOLS    ?= blcap blconv bldiff blfmt blmake blmath
 CODEC    ?= auto
 
 BUILD_FLAGS := --codec "$(CODEC)" --tools "$(TOOLS)"
@@ -80,6 +80,7 @@ test: build
 	./blandtools blconv --help >/dev/null
 	./blandtools blcap --help >/dev/null
 	./blandtools blmake --version >/dev/null
+	./blandtools blmath help >/dev/null
 	@echo "All embedded subtool smoke checks passed!"
 
 clean:

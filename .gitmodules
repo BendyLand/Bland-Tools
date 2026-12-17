@@ -18,3 +18,7 @@
 	path = blmake
 	url = git@github.com:BendyLand/blmake.git
 	branch = main
+[submodule "blmath"]
+	path = blmath
+	url = git@github.com:BendyLand/blmath.git
+	branch = main

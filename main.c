@@ -2,7 +2,7 @@
  * main.c - blandtools orchestrator and on-demand compressed binary loader.
  *
  * Dispatches commands to embedded sub-binaries (blcap, blconv, bldiff, blfmt,
- * blmake), supports persistent default-tool passthrough (`blandtools use <tool>`),
+ * blmake, blmath), supports persistent default-tool passthrough (`blandtools use <tool>`),
  * multi-call argv[0] symlink dispatch, content-addressed lazy caching with
  * automatic stale-version pruning, and Linux zero-disk memfd execution.
  */
@@ -62,7 +62,7 @@ extern const size_t bland_embedded_pak_len;
 #endif
 
 #ifndef BLANDTOOLS_VERSION
-#define BLANDTOOLS_VERSION "0.1.0"
+#define BLANDTOOLS_VERSION "0.2.0"
 #endif
 
 #define BLAND_PATH_MAX 4096

@@ -1,9 +1,9 @@
 # scripts/build.ps1 - Native Windows build script for blandtools (MSVC or MinGW).
-# Rebuilds blcap, blconv, bldiff, blfmt, and blmake, then packs blandtools.exe.
+# Rebuilds blcap, blconv, bldiff, blfmt, blmake, and blmath, then packs blandtools.exe.
 
 param(
     [string]$Arch = "x86_64",
-    [string[]]$Tools = @("blcap", "blconv", "bldiff", "blfmt", "blmake"),
+    [string[]]$Tools = @("blcap", "blconv", "bldiff", "blfmt", "blmake", "blmath"),
     [string]$Codec = "auto",
     [switch]$OrchestratorOnly,
     [switch]$SkipUnavailable
@@ -84,6 +84,16 @@ function Build-Subtool([string]$Name) {
                 }
                 Copy-Item "bin\release\blmake.exe" $Out -Force
             } finally { Pop-Location }
+        }
+        "blmath" {
+            Write-Host "==> Building blmath..."
+            if ($Arch -eq "arm64") {
+                throw "Odin does not currently expose a windows_arm64 target for blmath"
+            }
+            & odin build "blmath" -o:size -no-bounds-check -disable-assert -source-code-locations:none "-out:$Out"
+            if ($LASTEXITCODE -ne 0) {
+                throw "odin build failed for blmath (exit $LASTEXITCODE)"
+            }
         }
     }
 }
